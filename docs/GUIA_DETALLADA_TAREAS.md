@@ -43,7 +43,7 @@
 - **Criterio:** health 200; error JSON sin stacktrace.
 - **Verificación:** curl al health y a endpoint inválido.
 
-### E1-03 Configurar PostgreSQL Neon + perfiles
+### E1-03 Configurar PostgreSQL Neon + perfiles - EN PROGRESO
 - **Owner:** Zeth | **Día:** 1
 - **Objetivo:** conectar app a Neon con configuración por entorno.
 - **Pasos:**
@@ -55,7 +55,7 @@
 - **Criterio:** app conecta y arranca con perfil dev.
 - **Nota:** no subir credenciales al repo.
 
-### E1-04 Flyway y migración inicial
+### E1-04 Flyway y migración inicial - EN PROGRESO
 - **Owner:** Zeth | **Día:** 1
 - **Objetivo:** versionar esquema de BD.
 - **Pasos:**
@@ -66,8 +66,8 @@
   5. Ejecutar app y validar migración.
 - **Criterio:** Flyway crea esquema en BD limpia.
 
-### E1-05 Contrato API mínimo
-- **Owner:** Lau | **Día:** 1
+### E1-05 Contrato API mínimo - HECHO
+- **Owner:** Zeth | **Día:** 1
 - **Objetivo:** alinear front/back antes de codificar todo.
 - **Pasos:**
   1. Definir endpoints P0 (auth, menu, slots, orders, admin).
@@ -76,8 +76,8 @@
   4. Guardarlo en `docs/` (puede ser markdown o OpenAPI simple).
 - **Criterio:** Vanya/Zeth/Lau saben qué consumir/implementar.
 
-### E1-06 Mapa de integración front
-- **Owner:** Lau | **Día:** 1
+### E1-06 Mapa de integración front - HECHO
+- **Owner:** Zeth | **Día:** 1
 - **Objetivo:** saber dónde conectar API en `front/`.
 - **Pasos:**
   1. Identificar vistas: inicio, pedido, confirmación, login admin, panel.

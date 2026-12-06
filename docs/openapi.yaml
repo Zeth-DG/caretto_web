@@ -1,0 +1,1076 @@
+openapi: 3.1.0
+
+info:
+  title: Caretto - API Pastelería P0
+  version: 1.0.0
+  description: |
+    Contrato de la API P0 de la pastelería Caretto.
+    Fuente de verdad de rutas alineada con `docs/PLAN_SPRINT.md`.
+    Documentación funcional en `docs/api-design.md`.
+
+    Todos los montos están en MXN (peso mexicano) con dos decimales.
+    La zona horaria de negocio es America/Mexico_City (UTC-6, sin horario de verano):
+    los campos `date` y `time` son hora local y los timestamps usan ISO 8601 con offset,
+    por ejemplo `2024-05-20T08:30:00-06:00`.
+  license:
+    name: Uso interno
+    identifier: LicenseRef-Proprietary
+
+servers:
+  - url: /api/v1
+    description: API bajo el mismo origen (proxy del front)
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Health
+    description: Estado del servicio
+  - name: Auth
+    description: Autenticación de clientes y administradores
+  - name: Menú público
+    description: Catálogo visible para clientes
+  - name: Slots
+    description: Horarios de recolección
+  - name: Pedidos
+    description: Pedidos del cliente
+  - name: Admin
+    description: Panel de administración y cocina
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Estado del servicio
+      description: Usado por el front con reintentos para detectar cold start.
+      security: []
+      responses:
+        '200':
+          description: Servicio disponible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+        '503':
+          description: Servicio no disponible (cold start o mantenimiento)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/customer/request-code:
+    post:
+      tags: [Auth]
+      operationId: requestCustomerCode
+      summary: Solicitar código OTP
+      description: |
+        Genera y envía un código de 6 dígitos al correo indicado.
+        La respuesta es siempre genérica para no revelar qué correos están registrados.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRequest'
+            example:
+              email: cliente@ejemplo.com
+      responses:
+        '200':
+          description: Solicitud aceptada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+              example:
+                message: Si el correo está registrado, recibirás un código.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/customer/verify-code:
+    post:
+      tags: [Auth]
+      operationId: verifyCustomerCode
+      summary: Verificar OTP e iniciar sesión
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyCodeRequest'
+            example:
+              email: cliente@ejemplo.com
+              code: '123456'
+      responses:
+        '200':
+          description: Sesión iniciada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          description: Código inválido, expirado o intentos excedidos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/admin/login:
+    post:
+      tags: [Auth]
+      operationId: loginAdmin
+      summary: Iniciar sesión como administrador
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminLoginRequest'
+            example:
+              email: admin@caretto.com
+              password: '********'
+      responses:
+        '200':
+          description: Sesión de administrador iniciada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      operationId: getCurrentUser
+      summary: Usuario autenticado
+      responses:
+        '200':
+          description: Datos del usuario
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Cerrar sesión
+      responses:
+        '200':
+          description: Sesión cerrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+              example:
+                message: Sesión cerrada
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /menu/today:
+    get:
+      tags: [Menú público]
+      operationId: getTodayMenu
+      summary: Menú publicado de hoy
+      security: []
+      responses:
+        '200':
+          description: Menú del día
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Menu'
+        '404':
+          description: No hay menú publicado para hoy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /pickup-slots:
+    get:
+      tags: [Slots]
+      operationId: listPickupSlots
+      summary: Slots de recolección de una fecha
+      description: |
+        Devuelve los slots de la fecha indicada. Los slots con `is_blocked = true`
+        se omiten; los slots llenos se incluyen con `is_available: false`.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/DateQuery'
+      responses:
+        '200':
+          description: Lista de slots (vacía si no hay)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PickupSlot'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /orders:
+    post:
+      tags: [Pedidos]
+      operationId: createOrder
+      summary: Crear un pedido
+      description: |
+        Crea un pedido de recolección de forma transaccional: valida productos,
+        stock y cupo del slot, y calcula el total en el servidor.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+            example:
+              slot_id: 1
+              items:
+                - product_id: 10
+                  quantity: 1
+                - product_id: 12
+                  quantity: 2
+      responses:
+        '201':
+          description: Pedido creado
+          headers:
+            Location:
+              description: Ruta del pedido creado
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderCreated'
+              example:
+                order_public_id: 123e4567-e89b-12d3-a456-426614174000
+                status: PENDING
+                total: 450.0
+        '400':
+          description: Stock insuficiente o slot lleno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /orders/mine:
+    get:
+      tags: [Pedidos]
+      operationId: listMyOrders
+      summary: Pedidos del cliente autenticado
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Pedidos del más reciente al más antiguo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedCustomerOrders'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /orders/{publicId}:
+    get:
+      tags: [Pedidos]
+      operationId: getOrder
+      summary: Detalle de un pedido
+      description: Accesible para el dueño del pedido o un administrador.
+      parameters:
+        - $ref: '#/components/parameters/OrderPublicId'
+      responses:
+        '200':
+          description: Detalle del pedido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/menu/{date}:
+    parameters:
+      - $ref: '#/components/parameters/MenuDate'
+    get:
+      tags: [Admin]
+      operationId: getAdminMenu
+      summary: Consultar menú de una fecha
+      responses:
+        '200':
+          description: Menú de la fecha
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminMenu'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Admin]
+      operationId: replaceAdminMenu
+      summary: Crear o reemplazar menú del día
+      description: Reemplaza por completo el menú de la fecha indicada (idempotente).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminMenuInput'
+            example:
+              is_published: true
+              items:
+                - product_id: 10
+                  stock_limit: 10
+                  price_override: null
+      responses:
+        '200':
+          description: Menú guardado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminMenu'
+        '400':
+          description: Producto inexistente o duplicado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/orders:
+    get:
+      tags: [Admin]
+      operationId: listAdminOrders
+      summary: Listar pedidos para cocina
+      parameters:
+        - name: date
+          in: query
+          required: false
+          description: Fecha de recolección (slot_date)
+          schema:
+            type: string
+            format: date
+          example: '2024-05-20'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Pedidos que coinciden con los filtros
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAdminOrders'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/orders/{publicId}/status:
+    patch:
+      tags: [Admin]
+      operationId: updateOrderStatus
+      summary: Actualizar estado del pedido
+      description: Solo se aceptan las transiciones definidas en la documentación.
+      parameters:
+        - $ref: '#/components/parameters/OrderPublicId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrderStatusRequest'
+            example:
+              status: PREPARING
+      responses:
+        '200':
+          description: Estado actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+              example:
+                message: Estado actualizado
+        '400':
+          description: Transición de estado inválida
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/pickup-slots:
+    get:
+      tags: [Admin]
+      operationId: listAdminPickupSlots
+      summary: Consultar slots y cupos de una fecha
+      parameters:
+        - $ref: '#/components/parameters/DateQuery'
+      responses:
+        '200':
+          description: Slots de la fecha
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AdminPickupSlot'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/pickup-slots/{slotId}:
+    patch:
+      tags: [Admin]
+      operationId: updateAdminPickupSlot
+      summary: Ajustar cupo o bloquear un slot
+      parameters:
+        - name: slotId
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+          example: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminPickupSlotPatch'
+            example:
+              max_capacity: 8
+              is_blocked: true
+      responses:
+        '200':
+          description: Slot actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPickupSlot'
+        '400':
+          description: max_capacity menor que current_orders
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      required: false
+      description: Página, base 1
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+
+    PageSize:
+      name: page_size
+      in: query
+      required: false
+      description: Resultados por página (máximo 100)
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+
+    DateQuery:
+      name: date
+      in: query
+      required: true
+      description: Fecha en formato ISO 8601 (YYYY-MM-DD)
+      schema:
+        type: string
+        format: date
+      example: '2024-05-20'
+
+    MenuDate:
+      name: date
+      in: path
+      required: true
+      description: Fecha del menú (YYYY-MM-DD)
+      schema:
+        type: string
+        format: date
+      example: '2024-05-21'
+
+    OrderPublicId:
+      name: publicId
+      in: path
+      required: true
+      description: Identificador público (UUID) del pedido
+      schema:
+        type: string
+        format: uuid
+      example: 123e4567-e89b-12d3-a456-426614174000
+
+  responses:
+    BadRequest:
+      description: Solicitud inválida
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: No autenticado o token expirado
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Autenticado sin permisos para el recurso
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Recurso no encontrado
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Demasiadas solicitudes
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Error interno del servidor
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [timestamp, status, error, code, message, path]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          example: '2024-05-20T08:30:00-06:00'
+        status:
+          type: integer
+          example: 400
+        error:
+          type: string
+          example: Bad Request
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          example: El slot de recolección seleccionado ya está lleno.
+        path:
+          type: string
+          example: /api/v1/orders
+
+    ErrorCode:
+      type: string
+      description: |
+        Código estable legible por máquina. No cambia entre versiones;
+        el campo `message` sí puede cambiar.
+      enum:
+        - VALIDATION_ERROR
+        - INVALID_DATE
+        - SLOT_FULL
+        - INSUFFICIENT_STOCK
+        - PRODUCT_NOT_FOUND
+        - DUPLICATE_PRODUCT
+        - INVALID_STATUS_TRANSITION
+        - CAPACITY_BELOW_CURRENT
+        - INVALID_OTP
+        - INVALID_CREDENTIALS
+        - UNAUTHORIZED
+        - FORBIDDEN
+        - MENU_NOT_FOUND
+        - ORDER_NOT_FOUND
+        - SLOT_NOT_FOUND
+        - RATE_LIMITED
+        - INTERNAL_ERROR
+        - SERVICE_UNAVAILABLE
+      example: SLOT_FULL
+
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          example: ok
+
+    Role:
+      type: string
+      enum: [CUSTOMER, ADMIN]
+
+    User:
+      type: object
+      required: [public_id, email, role]
+      properties:
+        public_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/Role'
+
+    AuthResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+          description: JWT para el header Authorization
+        user:
+          $ref: '#/components/schemas/User'
+
+    EmailRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+
+    VerifyCodeRequest:
+      type: object
+      required: [email, code]
+      properties:
+        email:
+          type: string
+          format: email
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'
+          example: '123456'
+
+    AdminLoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+
+    MenuItem:
+      type: object
+      required: [product_id, name, price, stock_available]
+      properties:
+        product_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: [string, 'null']
+        price:
+          type: number
+          description: Precio final del día en MXN (override si existe, si no base_price)
+          multipleOf: 0.01
+          example: 250.0
+        image_url:
+          type: [string, 'null']
+          format: uri
+        stock_available:
+          type: integer
+          minimum: 0
+
+    Menu:
+      type: object
+      required: [menu_day_id, date, items]
+      properties:
+        menu_day_id:
+          type: integer
+          format: int64
+        date:
+          type: string
+          format: date
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MenuItem'
+
+    PickupSlot:
+      type: object
+      required: [slot_id, time, is_available, spots_left]
+      properties:
+        slot_id:
+          type: integer
+          format: int64
+        time:
+          type: string
+          description: Hora local de CDMX (America/Mexico_City)
+          example: '14:00:00'
+        is_available:
+          type: boolean
+        spots_left:
+          type: integer
+          minimum: 0
+
+    AdminPickupSlot:
+      type: object
+      required: [slot_id, time, max_capacity, current_orders, is_blocked]
+      properties:
+        slot_id:
+          type: integer
+          format: int64
+        time:
+          type: string
+          description: Hora local de CDMX (America/Mexico_City)
+          example: '14:00:00'
+        max_capacity:
+          type: integer
+          minimum: 0
+        current_orders:
+          type: integer
+          minimum: 0
+        is_blocked:
+          type: boolean
+
+    AdminPickupSlotPatch:
+      type: object
+      minProperties: 1
+      properties:
+        max_capacity:
+          type: integer
+          minimum: 0
+        is_blocked:
+          type: boolean
+
+    OrderStatus:
+      type: string
+      enum: [PENDING, PREPARING, READY, PAID, DELIVERED, CANCELLED]
+
+    OrderItemInput:
+      type: object
+      required: [product_id, quantity]
+      properties:
+        product_id:
+          type: integer
+          format: int64
+        quantity:
+          type: integer
+          minimum: 1
+
+    CreateOrderRequest:
+      type: object
+      required: [slot_id, items]
+      properties:
+        slot_id:
+          type: integer
+          format: int64
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OrderItemInput'
+
+    OrderCreated:
+      type: object
+      required: [order_public_id, status, total]
+      properties:
+        order_public_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        total:
+          type: number
+          description: Total del pedido en MXN
+          multipleOf: 0.01
+          example: 450.0
+
+    CustomerOrderListItem:
+      type: object
+      required: [order_public_id, status, total, created_at]
+      properties:
+        order_public_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        total:
+          type: number
+          description: Total del pedido en MXN
+          multipleOf: 0.01
+        created_at:
+          type: string
+          format: date-time
+
+    PaginatedCustomerOrders:
+      type: object
+      required: [items, page, page_size, total_items, total_pages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomerOrderListItem'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+        total_items:
+          type: integer
+          minimum: 0
+        total_pages:
+          type: integer
+          minimum: 0
+
+    OrderSlot:
+      type: object
+      required: [slot_id, date, time]
+      properties:
+        slot_id:
+          type: integer
+          format: int64
+        date:
+          type: string
+          format: date
+        time:
+          type: string
+          description: Hora local de CDMX (America/Mexico_City)
+          example: '14:00:00'
+
+    OrderItemDetail:
+      type: object
+      required: [product_id, name, quantity, unit_price, subtotal]
+      properties:
+        product_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        unit_price:
+          type: number
+          description: Precio unitario en MXN
+          multipleOf: 0.01
+        subtotal:
+          type: number
+          description: Subtotal en MXN
+          multipleOf: 0.01
+
+    OrderDetail:
+      type: object
+      required: [order_public_id, status, total, created_at, slot, items]
+      properties:
+        order_public_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        total:
+          type: number
+          description: Total del pedido en MXN
+          multipleOf: 0.01
+        created_at:
+          type: string
+          format: date-time
+        slot:
+          $ref: '#/components/schemas/OrderSlot'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItemDetail'
+
+    CustomerRef:
+      type: object
+      required: [public_id, email]
+      properties:
+        public_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+
+    AdminOrderSummary:
+      type: object
+      required: [order_public_id, status, total, created_at, customer, slot]
+      properties:
+        order_public_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        total:
+          type: number
+          description: Total del pedido en MXN
+          multipleOf: 0.01
+        created_at:
+          type: string
+          format: date-time
+        customer:
+          $ref: '#/components/schemas/CustomerRef'
+        slot:
+          $ref: '#/components/schemas/OrderSlot'
+
+    PaginatedAdminOrders:
+      type: object
+      required: [items, page, page_size, total_items, total_pages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminOrderSummary'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+        total_items:
+          type: integer
+          minimum: 0
+        total_pages:
+          type: integer
+          minimum: 0
+
+    UpdateOrderStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+
+    AdminMenuItem:
+      type: object
+      required: [product_id, name, base_price, stock_limit, price_override]
+      properties:
+        product_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        base_price:
+          type: number
+          description: Precio base en MXN
+          multipleOf: 0.01
+        stock_limit:
+          type: integer
+          minimum: 0
+        price_override:
+          type: [number, 'null']
+          description: Precio del día en MXN, o null para usar base_price
+
+    AdminMenu:
+      type: object
+      required: [menu_day_id, date, is_published, items]
+      properties:
+        menu_day_id:
+          type: integer
+          format: int64
+        date:
+          type: string
+          format: date
+        is_published:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminMenuItem'
+
+    AdminMenuItemInput:
+      type: object
+      required: [product_id, stock_limit]
+      properties:
+        product_id:
+          type: integer
+          format: int64
+        stock_limit:
+          type: integer
+          minimum: 0
+        price_override:
+          type: [number, 'null']
+          description: Precio del día en MXN, o null para usar base_price
+
+    AdminMenuInput:
+      type: object
+      required: [is_published, items]
+      properties:
+        is_published:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminMenuItemInput'
