@@ -1,5 +1,5 @@
 /* =========================================================
-   Caretto · wireframe
+   Caretto · tienda en línea
    SPA de una página con rutas por hash y estado en localStorage.
    ========================================================= */
 (function () {
@@ -17,15 +17,12 @@
     ]
   };
 
+  // Mismos productos y precios que el seed V4 y que el mock de la API.
   const PRODUCTS = [
-    { id: 'f1', group: 'fijo', name: 'Croissant', desc: 'Descripción de relleno del producto.', price: 0 },
-    { id: 'f2', group: 'fijo', name: 'Pan artesano', desc: 'Descripción de relleno del producto.', price: 0 },
-    { id: 'f3', group: 'fijo', name: 'Galleta de mantequilla', desc: 'Descripción de relleno del producto.', price: 0 },
-    { id: 'f4', group: 'fijo', name: 'Café', desc: 'Descripción de relleno del producto.', price: 0 },
-    { id: 'd1', group: 'dia', name: 'Tarta de fresa', desc: 'Descripción de relleno del producto.', price: 0 },
-    { id: 'd2', group: 'dia', name: 'Tarta de chocolate', desc: 'Descripción de relleno del producto.', price: 0 },
-    { id: 'd3', group: 'dia', name: 'Muffin de arándanos', desc: 'Descripción de relleno del producto.', price: 0 },
-    { id: 'd4', group: 'dia', name: 'Pan de temporada', desc: 'Descripción de relleno del producto.', price: 0 }
+    { id: 'p1', group: 'fijo', name: 'Croissant de chocolate', desc: 'Croissant de mantequilla relleno de chocolate.', price: 35 },
+    { id: 'p2', group: 'fijo', name: 'Nido de manzana con queso', desc: 'Nido de hojaldre con manzana y queso crema.', price: 48 },
+    { id: 'p3', group: 'dia', name: 'Tarta de frambuesa', desc: 'Tarta de frambuesa con crema pastelera.', price: 55 },
+    { id: 'p4', group: 'dia', name: 'Tarta de uva', desc: 'Tarta de uva fresca sobre crema.', price: 55 }
   ];
 
   const CUSTOM_TYPES = {
@@ -204,20 +201,20 @@
   function renderHomeMenu() {
     const host = $('#homeMenu');
     if (!host) return;
-    host.innerHTML = PRODUCTS.filter((p) => p.group === 'dia').map((p) => {
+    host.innerHTML = PRODUCTS.map((p) => {
       const active = isActive(p.id);
       return `
         <div class="col-6 col-lg-3">
-          <div class="wf-card h-100${active ? '' : ' opacity-75'}">
-            <div class="ph-img home-thumb"><span>FOTO</span></div>
-            <div class="wf-card-body d-flex flex-column">
+          <div class="panel h-100${active ? '' : ' opacity-75'}">
+            <div class="media home-thumb"></div>
+            <div class="panel-body d-flex flex-column">
               <h3 class="h6 mb-1">${esc(p.name)}</h3>
               <p class="small text-muted mb-2">${esc(p.desc)}</p>
               <div class="mt-auto d-flex justify-content-between align-items-center gap-2">
                 <span class="price">${formatMoney(p.price)}</span>
                 ${active
-                  ? '<a href="#pedido" class="btn btn-wire-outline btn-sm">Pedir</a>'
-                  : '<span class="wf-tag">No disponible</span>'}
+                  ? '<a href="#pedido" class="btn btn-caretto-outline btn-sm">Pedir</a>'
+                  : '<span class="pill">No disponible</span>'}
               </div>
             </div>
           </div>
@@ -236,7 +233,7 @@
     let control;
 
     if (!active) {
-      control = '<span class="wf-tag">No disponible</span>';
+      control = '<span class="pill">No disponible</span>';
     } else if (qty > 0) {
       control = `
         <div class="qty" role="group" aria-label="Cantidad de ${esc(p.name)}">
@@ -245,14 +242,14 @@
           <button type="button" class="qty-btn" data-inc="${p.id}" aria-label="Añadir uno">+</button>
         </div>`;
     } else {
-      control = `<button type="button" class="btn btn-wire-outline btn-sm" data-inc="${p.id}">+ Añadir</button>`;
+      control = `<button type="button" class="btn btn-caretto-outline btn-sm" data-inc="${p.id}">+ Añadir</button>`;
     }
 
     return `
       <div class="col-sm-6 col-xl-4">
-        <article class="product-card wf-card h-100${active ? '' : ' is-off'}">
-          <div class="ph-img"><span>IMAGEN</span></div>
-          <div class="wf-card-body d-flex flex-column">
+        <article class="product-card panel h-100${active ? '' : ' is-off'}">
+          <div class="media"></div>
+          <div class="panel-body d-flex flex-column">
             <h3 class="h6 mb-1">${esc(p.name)}</h3>
             <p class="small text-muted mb-3">${esc(p.desc)}</p>
             <div class="mt-auto d-flex justify-content-between align-items-center gap-2">
@@ -411,34 +408,34 @@
   function seedOrders() {
     return [
       {
-        code: 'C-1041', customer: 'Cliente 01', time: '12:30', mode: 'pickup', windowLabel: '',
-        items: [{ name: 'Croissant', qty: 2, price: 0 }, { name: 'Tarta de fresa', qty: 1, price: 0 }],
-        total: 0, status: 'pendiente'
+        code: 'C-1041', customer: 'Mariana López', time: '12:30', mode: 'pickup', windowLabel: '',
+        items: [{ name: 'Croissant de chocolate', qty: 2, price: 35 }, { name: 'Tarta de frambuesa', qty: 1, price: 55 }],
+        total: 125, status: 'pendiente'
       },
       {
-        code: 'C-1042', customer: 'Cliente 02', time: '12:30', mode: 'pickup', windowLabel: '',
-        items: [{ name: 'Pan artesano', qty: 1, price: 0 }, { name: 'Café', qty: 2, price: 0 }],
-        total: 0, status: 'listo'
+        code: 'C-1042', customer: 'Jorge Ruiz', time: '12:30', mode: 'pickup', windowLabel: '',
+        items: [{ name: 'Nido de manzana con queso', qty: 1, price: 48 }, { name: 'Tarta de uva', qty: 1, price: 55 }],
+        total: 103, status: 'listo'
       },
       {
-        code: 'C-1043', customer: 'Cliente 03', time: '13:00', mode: 'pickup', windowLabel: '',
-        items: [{ name: 'Muffin de arándanos', qty: 4, price: 0 }],
-        total: 0, status: 'pendiente'
+        code: 'C-1043', customer: 'Sofía Herrera', time: '13:00', mode: 'pickup', windowLabel: '',
+        items: [{ name: 'Nido de manzana con queso', qty: 4, price: 48 }],
+        total: 192, status: 'pendiente'
       },
       {
-        code: 'C-1044', customer: 'Cliente 04', time: '14:30', mode: 'delivery', windowLabel: '14:00 – 16:00',
-        items: [{ name: 'Tarta de chocolate', qty: 1, price: 0 }],
-        total: 0, status: 'pendiente'
+        code: 'C-1044', customer: 'Diego Salas', time: '14:30', mode: 'delivery', windowLabel: '14:00 – 16:00',
+        items: [{ name: 'Tarta de frambuesa', qty: 1, price: 55 }],
+        total: 55, status: 'pendiente'
       },
       {
-        code: 'C-1045', customer: 'Cliente 05', time: '18:00', mode: 'pickup', windowLabel: '',
-        items: [{ name: 'Galleta de mantequilla', qty: 6, price: 0 }],
-        total: 0, status: 'entregado'
+        code: 'C-1045', customer: 'Ana Torres', time: '18:00', mode: 'pickup', windowLabel: '',
+        items: [{ name: 'Croissant de chocolate', qty: 6, price: 35 }],
+        total: 210, status: 'entregado'
       },
       {
-        code: 'C-1046', customer: 'Cliente 06', time: '19:00', mode: 'pickup', windowLabel: '',
-        items: [{ name: 'Pan de temporada', qty: 1, price: 0 }, { name: 'Tarta de fresa', qty: 1, price: 0 }],
-        total: 0, status: 'listo'
+        code: 'C-1046', customer: 'Luis Medina', time: '19:00', mode: 'pickup', windowLabel: '',
+        items: [{ name: 'Tarta de uva', qty: 1, price: 55 }, { name: 'Tarta de frambuesa', qty: 1, price: 55 }],
+        total: 110, status: 'listo'
       }
     ];
   }
@@ -470,11 +467,11 @@
 
     if (!data) {
       host.innerHTML = `
-        <div class="wf-card">
-          <div class="wf-card-body text-center py-5">
+        <div class="panel">
+          <div class="panel-body text-center py-5">
             <h1 class="h4">No hay ningún pedido reciente</h1>
             <p class="text-muted small">Vuelve al menú para empezar un pedido o una solicitud.</p>
-            <a href="#inicio" class="btn btn-wire">Ir al inicio</a>
+            <a href="#inicio" class="btn btn-caretto">Ir al inicio</a>
           </div>
         </div>`;
       return;
@@ -496,19 +493,19 @@
       <div class="confirm-head">
         <div class="confirm-mark" aria-hidden="true">✓</div>
         <div>
-          <span class="wf-label">Confirmación</span>
+          <span class="eyebrow">Confirmación</span>
           <h1 class="h3 mb-1">Pedido confirmado</h1>
           <div class="d-flex flex-wrap gap-2 align-items-center">
             <span class="confirm-code">${esc(order.code)}</span>
-            <span class="wf-tag">Pedido normal</span>
-            <span class="wf-tag">${isDelivery ? 'Envío (excepción)' : 'Recogida en tienda'}</span>
+            <span class="pill">Pedido normal</span>
+            <span class="pill">${isDelivery ? 'Envío (excepción)' : 'Recogida en tienda'}</span>
           </div>
         </div>
       </div>
 
-      <div class="wf-card mb-3">
-        <div class="wf-card-header">Resumen del pedido</div>
-        <div class="wf-card-body">
+      <div class="panel mb-3">
+        <div class="panel-header">Resumen del pedido</div>
+        <div class="panel-body">
           <div class="d-flex justify-content-between small mb-2">
             <span>Cliente</span><strong>${esc(order.customer)}</strong>
           </div>
@@ -518,7 +515,7 @@
           </div>
           <ul class="list-unstyled mb-3">${lines}</ul>
           <div class="d-flex justify-content-between align-items-center">
-            <span class="wf-label">Total</span>
+            <span class="eyebrow">Total</span>
             <strong class="summary-total">${formatMoney(order.total)}</strong>
           </div>
         </div>
@@ -532,8 +529,8 @@
       </div>
 
       <div class="d-flex flex-wrap gap-2">
-        <a href="#inicio" class="btn btn-wire">Volver al inicio</a>
-        <a href="#pedido" class="btn btn-wire-outline">Hacer otro pedido</a>
+        <a href="#inicio" class="btn btn-caretto">Volver al inicio</a>
+        <a href="#pedido" class="btn btn-caretto-outline">Hacer otro pedido</a>
       </div>`;
   }
 
@@ -550,18 +547,18 @@
       <div class="confirm-head">
         <div class="confirm-mark" aria-hidden="true">✓</div>
         <div>
-          <span class="wf-label">Solicitud enviada</span>
+          <span class="eyebrow">Solicitud enviada</span>
           <h1 class="h3 mb-1">Hemos recibido tu encargo</h1>
           <div class="d-flex flex-wrap gap-2 align-items-center">
             <span class="confirm-code">${esc(request.code)}</span>
-            <span class="wf-tag">Pedido personalizado</span>
+            <span class="pill">Pedido personalizado</span>
           </div>
         </div>
       </div>
 
-      <div class="wf-card mb-3">
-        <div class="wf-card-header">Resumen de la solicitud</div>
-        <div class="wf-card-body">
+      <div class="panel mb-3">
+        <div class="panel-header">Resumen de la solicitud</div>
+        <div class="panel-body">
           <div class="review-grid">
             <dl class="review-list">
               ${dt('Ocasión', request.occasion)}
@@ -589,8 +586,8 @@
       </div>
 
       <div class="d-flex flex-wrap gap-2">
-        <a href="#inicio" class="btn btn-wire">Volver al inicio</a>
-        <a href="#personalizado" class="btn btn-wire-outline">Hacer otra solicitud</a>
+        <a href="#inicio" class="btn btn-caretto">Volver al inicio</a>
+        <a href="#personalizado" class="btn btn-caretto-outline">Hacer otra solicitud</a>
       </div>`;
   }
 
@@ -771,7 +768,7 @@
     host.innerHTML = `
       <div class="d-flex justify-content-between align-items-center mb-2">
         <strong>${esc(CUSTOM_TYPES[type].label)}</strong>
-        <span class="wf-tag">Detalle completo</span>
+        <span class="pill">Detalle completo</span>
       </div>
       ${rows}`;
   }
@@ -800,13 +797,15 @@
   }
 
   function validateStep1() {
+    const occasion = $('#cOccasion');
+    const people = $('#cPeople');
+    if (!occasion || !people) return false;
+
     let ok = true;
 
-    const occasion = $('#cOccasion');
     if (!occasion.value) { occasion.classList.add('is-invalid'); ok = false; }
     else occasion.classList.remove('is-invalid');
 
-    const people = $('#cPeople');
     if (!people.value || Number(people.value) < 1) { people.classList.add('is-invalid'); ok = false; }
     else people.classList.remove('is-invalid');
 
@@ -814,11 +813,14 @@
   }
 
   function validateStep3() {
+    const modeInput = document.querySelector('input[name="cMode"]:checked');
+    const date = $('#cDate');
+    if (!modeInput || !date) return false;
+
     let ok = true;
-    const mode = document.querySelector('input[name="cMode"]:checked').value;
+    const mode = modeInput.value;
     const min = addDaysISO(todayISO(), CONFIG.minCustomDays);
 
-    const date = $('#cDate');
     if (!date.value || date.value < min) { date.classList.add('is-invalid'); ok = false; }
     else date.classList.remove('is-invalid');
 
@@ -852,6 +854,8 @@
   }
 
   function collectCustom() {
+    if (!$('#customForm')) return null;
+
     const type = state.custom.type;
     const fields = CUSTOM_TYPES[type] ? CUSTOM_TYPES[type].fields : [];
     const details = fields
@@ -888,6 +892,7 @@
     const host = $('#customReview');
     if (!host) return;
     const r = collectCustom();
+    if (!r) return;
 
     const dt = (label, value) => value
       ? `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`
@@ -922,13 +927,14 @@
 
   function submitCustom() {
     const accept = $('#cAccept');
-    if (!accept.checked) {
-      accept.classList.add('is-invalid');
+    if (!accept || !accept.checked) {
+      if (accept) accept.classList.add('is-invalid');
       return;
     }
     accept.classList.remove('is-invalid');
 
     const request = collectCustom();
+    if (!request) return;
     request.code = 'S-' + Math.floor(1000 + Math.random() * 9000);
     request.createdAt = Date.now();
 
@@ -1074,9 +1080,9 @@
       <div class="order-row" data-status="${esc(o.status)}">
         <div class="order-main">
           <div class="d-flex flex-wrap align-items-center gap-2">
-            <span class="wf-tag">${esc(o.code)}</span>
+            <span class="pill">${esc(o.code)}</span>
             <strong>${esc(o.customer)}</strong>
-            <span class="wf-tag">${mode}</span>
+            <span class="pill">${mode}</span>
           </div>
           <div class="small text-muted mt-1">${items}</div>
         </div>
@@ -1182,6 +1188,7 @@
 
   function showRoute() {
     let route = getRoute();
+    if (route === 'personalizado') route = 'pedido';
     if (route === 'panel' && !isAuthed()) route = 'login';
     if (route === 'login' && isAuthed()) route = 'panel';
 
@@ -1358,35 +1365,10 @@
       });
     }
 
-    const loginForm = $('#loginForm');
-    if (loginForm) {
-      loginForm.addEventListener('submit', (event) => {
-        event.preventDefault();
-        const user = $('#loginUser');
-        const pass = $('#loginPass');
-        const error = $('#loginError');
-
-        if (!user.value.trim() || !pass.value) {
-          showFeedback(error);
-          user.classList.add('is-invalid');
-          pass.classList.add('is-invalid');
-          return;
-        }
-
-        hideFeedback(error);
-        user.classList.remove('is-invalid');
-        pass.classList.remove('is-invalid');
-        try { sessionStorage.setItem(LS.auth, '1'); } catch (err) { /* sin sesión */ }
-        location.hash = '#panel';
-      });
-    }
 
     const logout = $('#logoutBtn');
     if (logout) {
-      logout.addEventListener('click', () => {
-        try { sessionStorage.removeItem(LS.auth); } catch (err) { /* sin sesión */ }
-        location.hash = '#login';
-      });
+      logout.addEventListener('click', () => window.CarettoAuth?.logout());
     }
 
     window.addEventListener('hashchange', showRoute);

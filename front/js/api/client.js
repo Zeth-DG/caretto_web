@@ -54,6 +54,17 @@ async function request(endpoint, { body, headers: extraHeaders, ...options } = {
 
     const data = await response.json().catch(() => null);
 
+    // Sesión expirada: se limpia ANTES de lanzar el error, porque si no el
+    // throw de abajo corta la ejecución y el evento nunca se dispararía.
+    // Se excluye el login: ahí un 401 significa "credenciales incorrectas",
+    // no una sesión expirada.
+    if (response.status === 401 && !endpoint.startsWith('/auth/admin/login')) {
+        localStorage.removeItem('token');
+        sessionStorage.removeItem('caretto.auth.v1');
+        sessionStorage.removeItem('caretto.user');
+        window.dispatchEvent(new CustomEvent('caretto:session-expired'));
+    }
+
     if (!response.ok) {
         throw new ApiError(data?.message || `Error ${response.status}`, {
             status: response.status,

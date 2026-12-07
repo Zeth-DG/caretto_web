@@ -1,4 +1,7 @@
 {
+  "scripts": {
+    "dev": "node tools/dev-server.mjs"
+  },
   "dependencies": {
     "@neon/config": "^1.14.8",
     "@neon/env": "^2.1.11"
