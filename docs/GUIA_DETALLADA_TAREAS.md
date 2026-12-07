@@ -19,8 +19,8 @@
 
 ## E1 · Setup y arquitectura
 
-### E1-01 Crear proyecto Spring Boot 3 (Java 21, Gradle)
-- **Owner:** Vanya | **Día:** 1 (Vie 4) | **P0**
+### E1-01 Crear proyecto Spring Boot 3 (Java 21, Gradle) - HECHO
+- **Owner:** Zeth | **Día:** 1 (Vie 4) | **P0**
 - **Objetivo:** tener base backend ejecutable.
 - **Pasos:**
   1. Crear carpeta `backend/` con Spring Initializr/Gradle.
@@ -43,7 +43,7 @@
 - **Criterio:** health 200; error JSON sin stacktrace.
 - **Verificación:** curl al health y a endpoint inválido.
 
-### E1-03 Configurar PostgreSQL Neon + perfiles - EN PROGRESO
+### E1-03 Configurar PostgreSQL Neon + perfiles - HECHO
 - **Owner:** Zeth | **Día:** 1
 - **Objetivo:** conectar app a Neon con configuración por entorno.
 - **Pasos:**
@@ -55,7 +55,7 @@
 - **Criterio:** app conecta y arranca con perfil dev.
 - **Nota:** no subir credenciales al repo.
 
-### E1-04 Flyway y migración inicial - EN PROGRESO
+### E1-04 Flyway y migración inicial - HECHO
 - **Owner:** Zeth | **Día:** 1
 - **Objetivo:** versionar esquema de BD.
 - **Pasos:**
@@ -86,7 +86,7 @@
   4. Definir estrategia de estados UI (loading/error/empty).
 - **Criterio:** lista pantalla → endpoint → función JS.
 
-### E1-07 Migraciones/modelos de dominio
+### E1-07 Migraciones/modelos de dominio - HECHO
 - **Owner:** Zeth | **Día:** 2
 - **Objetivo:** tener entidades/tablas completas para P0.
 - **Pasos:**
@@ -97,7 +97,7 @@
 - **Criterio:** modelo soporta flujo P0.
 - **Nota:** `order_items` debe guardar snapshot de nombre/precio.
 
-### E1-08 Seed demo
+### E1-08 Seed demo - HECHO
 - **Owner:** Zeth | **Día:** 2
 - **Objetivo:** datos para demo rápida.
 - **Pasos:**
