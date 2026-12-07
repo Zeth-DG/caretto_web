@@ -1,0 +1,38 @@
+spring:
+  datasource:
+    url: "${DB_URL}"
+    username: "${DB_USERNAME}"
+    password: "${DB_PASSWORD}"
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      # Pool pequeño y adaptado a Neon (serverless)
+      maximum-pool-size: 5          # Neon recomienda pools pequeños en dev
+      minimum-idle: 0               # Evita mantener conexiones inactivas (Neon "duerme" la BD)
+      idle-timeout: 30000           # 30 segundos
+      connection-timeout: 30000     # 30 segundos
+      max-lifetime: 900000          # 15 minutos (Hikari renueva antes de que Neon cierre la conexión)
+      connection-test-query: SELECT 1
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # En dev DB_URL apunta al endpoint directo del branch dev.
+    # FLYWAY_* queda como escape hatch para entornos con pooler.
+    url: "${FLYWAY_URL:${DB_URL}}"
+    user: "${FLYWAY_USER:${DB_USERNAME}}"
+    password: "${FLYWAY_PASSWORD:${DB_PASSWORD}}"
+
+  jpa:
+    hibernate:
+      ddl-auto: validate            # Flyway es la única fuente del esquema
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: America/Mexico_City
+
+  jackson:
+    time-zone: America/Mexico_City
+
+logging:
+  level:
+    org.springframework.jdbc.core: DEBUG
