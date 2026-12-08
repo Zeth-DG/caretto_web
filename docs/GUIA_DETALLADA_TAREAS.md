@@ -193,7 +193,7 @@
 
 ## E3 · Menú y horarios
 
-### E3-01 `GET /menu/today`
+### E3-01 `GET /menu/today` - HECHO
 - **Owner:** Zeth | **Día:** 3
 - **Objetivo:** mostrar menú público del día.
 - **Pasos:**
@@ -204,7 +204,7 @@
   5. Si no hay menú publicado, retornar respuesta vacía controlada.
 - **Criterio:** home obtiene menú publicado.
 
-### E3-02 `GET /pickup-slots`
+### E3-02 `GET /pickup-slots` - HECHO
 - **Owner:** Zeth | **Día:** 3
 - **Objetivo:** mostrar franjas disponibles.
 - **Pasos:**
@@ -318,7 +318,7 @@
 
 ## E5 · Panel admin
 
-### E5-01 Login admin en front
+### E5-01 Login admin en front - EN PROCESO
 - **Owner:** Lau | **Día:** 2
 - **Objetivo:** acceso real al panel.
 - **Pasos:**
@@ -327,7 +327,7 @@
   3. Redirigir a panel al éxito.
 - **Criterio:** login real funciona.
 
-### E5-02 Estados de carga/error/sesión
+### E5-02 Estados de carga/error/sesión 
 - **Owner:** Lau | **Día:** 2
 - **Objetivo:** UX clara.
 - **Pasos:** agregar spinner/disabled, mensajes de error, manejo 401.
