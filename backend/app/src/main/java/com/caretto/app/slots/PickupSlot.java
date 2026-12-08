@@ -25,11 +25,13 @@ public class PickupSlot {
     @Column(name = "slot_time", nullable = false)
     private LocalTime slotTime;
 
+    // Mapeamos capacity a max_capacity de la BD
     @Column(name = "max_capacity", nullable = false)
-    private Integer maxCapacity;
+    private Integer capacity = 10;
 
+    // Mapeamos bookedCount a current_orders de la BD
     @Column(name = "current_orders", nullable = false)
-    private Integer currentOrders = 0;
+    private Integer bookedCount = 0;
 
     @Column(name = "is_blocked", nullable = false)
     private boolean blocked = false;

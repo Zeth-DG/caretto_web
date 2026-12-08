@@ -36,3 +36,6 @@ spring:
 logging:
   level:
     org.springframework.jdbc.core: DEBUG
+
+  flyway:
+    clean-disabled: false
