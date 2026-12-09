@@ -29,7 +29,13 @@ export async function cargarMenu() {
         }
     } catch (error) {
         // 4. MANEJAMOS EL ERROR
-        currentState = UIState.ERROR;
+        // 404 MENU_NOT_FOUND no es un fallo: es "hoy no hay menú publicado",
+        // el mismo caso que el contrato documenta en GET /menu/today.
+        if (error?.code === 'MENU_NOT_FOUND' || error?.status === 404) {
+            currentState = UIState.EMPTY;
+        } else {
+            currentState = UIState.ERROR;
+        }
         console.error(error); // Para debugear
         // Aquí podrías guardar el error.message para mostrarlo
     } finally {

@@ -54,10 +54,11 @@ Eso deja de simular y reenvía `/api/*` a Spring, sin tocar el front ni configur
 
 ## Estado actual
 
-- **`#login` ya es real:** llama a `POST /api/v1/auth/admin/login`, guarda el token y valida la sesión con `/auth/me`.
+- **`#login` es real:** llama a `POST /api/v1/auth/admin/login`, guarda el token y valida la sesión con `/auth/me`.
+- **Menú, franjas y pedidos son reales:** `GET /menu/today`, `GET /pickup-slots` y `POST /orders`, contra el mock o contra Spring (`API_PROXY`). Si no hay menú publicado, el front muestra el estado vacío (`MOCK_NO_MENU=1` lo simula).
 - El catálogo usa los mismos productos y precios que el seed V4 (`Croissant de chocolate`, `Nido de manzana con queso`, `Tarta de frambuesa`, `Tarta de uva`).
-- Los pedidos y la disponibilidad viven en `localStorage`.
-- El siguiente paso es mover menú, pedidos y disponibilidad a la API (`/menu/today`, `/pickup-slots`, `/orders`).
+- El panel guarda los pedidos del día en `localStorage` (espejo local); la disponibilidad de cupos y stock viene de la API.
+- Pendiente: verificación por OTP (`/auth/customer/request-code` y `/verify-code`) y `GET /health`, que aún no están implementados.
 
 ## Pantallas
 
@@ -65,7 +66,7 @@ Eso deja de simular y reenvía `/api/*` a Spring, sin tocar el front ni configur
 | --- | --- |
 | `#inicio` | Inicio: hero full-bleed de temporada, menú del día, accesos a pedido y sección “Acerca de nosotros” |
 | `#pedido` | Pedido normal: productos fijos y del día, carrito y hora de recogida |
-| `#personalizado` | Pedido personalizado: asistente de 4 pasos, mínimo 8 días |
+| `#personalizado` | **Archivado, fuera del MVP (Capa 2).** El asistente ya no existe en `index.html` y la ruta no está en `ROUTES`, así que `#personalizado` cae en `#inicio` |
 | `#confirmacion` | Resumen del pedido o solicitud y siguiente paso |
 | `#login` | Acceso al panel interno (login real contra la API) |
 | `#panel` | Panel de la responsable (requiere sesión válida) |
@@ -76,12 +77,12 @@ El acceso al panel está en el pie: **Acceso tienda**.
 
 - Carrito con cantidades, total y persistencia en `localStorage`.
 - Home con hero a todo el ancho “Sabores de diciembre”: fondo de marca con el logo, tipografía y altura fluidas según la pantalla.
-- Sección “Acerca de nosotros” con el enfoque de obrador familiar y acceso a encargos.
-- Horas de recogida de 12:00 a 19:30 (tienda abierta hasta las 20:00).
-- Envío como excepción, solo con franjas de 14:00–16:00 y 18:00–20:00.
-- Asistente de encargo con tipo de producto, detalles dinámicos y validación de 8 días.
+- Sección “Acerca de nosotros” con el enfoque de obrador familiar.
+- Horas de recogida: las trae `GET /pickup-slots` (respaldo local de 12:00 a 19:30; la tienda cierra a las 20:00).
 - Confirmación con resumen y mensaje de siguiente paso.
-- Panel con pedidos del día agrupados por hora, cambio de estado, activación de productos y bloqueo de franjas.
+- Errores de pedido traducidos por `code` (`SLOT_FULL`, `INSUFFICIENT_STOCK`, `INVALID_DATE`…), ver `docs/api-design.md` §4.1.
+- Asistente de encargo: **archivado**, fuera del MVP. El código sigue en `js/app.js` pero no es alcanzable.
+- Panel con pedidos del día, cambio de estado, activación de productos y bloqueo de franjas.
 - Los cambios del panel se reflejan en la tienda (productos agotados y horas bloqueadas).
 
 ## Datos de la demo

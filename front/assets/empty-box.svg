@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Caja vacía">
+  <g fill="none" stroke="#2B6CB0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.9">
+    <path d="M22 48 L60 28 L98 48 L60 68 Z" fill="#2B6CB0" fill-opacity="0.08"/>
+    <path d="M22 48 L22 82 L60 102 L60 68"/>
+    <path d="M98 48 L98 82 L60 102"/>
+    <path d="M41 38 L79 58" opacity="0.5"/>
+  </g>
+</svg>

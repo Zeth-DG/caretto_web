@@ -32,7 +32,11 @@ function buildQuery(params = {}) {
 }
 
 async function request(endpoint, { body, headers: extraHeaders, ...options } = {}) {
-    const token = localStorage.getItem('token');
+    // Token de admin si hay; si no, el del cliente OTP (customerSession.js).
+    // Así POST /orders podrá autenticarse cuando Vanya entregue el login.
+    const adminToken = localStorage.getItem('token');
+    const customerToken = localStorage.getItem('caretto.customer.token');
+    const token = adminToken || customerToken || null;
 
     const headers = {
         Accept: 'application/json',
@@ -56,13 +60,23 @@ async function request(endpoint, { body, headers: extraHeaders, ...options } = {
 
     // Sesión expirada: se limpia ANTES de lanzar el error, porque si no el
     // throw de abajo corta la ejecución y el evento nunca se dispararía.
-    // Se excluye el login: ahí un 401 significa "credenciales incorrectas",
-    // no una sesión expirada.
-    if (response.status === 401 && !endpoint.startsWith('/auth/admin/login')) {
-        localStorage.removeItem('token');
-        sessionStorage.removeItem('caretto.auth.v1');
-        sessionStorage.removeItem('caretto.user');
-        window.dispatchEvent(new CustomEvent('caretto:session-expired'));
+    // Se excluyen los flujos de login (admin y OTP de cliente): ahí un 401
+    // significa "credenciales incorrectas", no una sesión expirada.
+    // Solo se trata como sesión expirada si el token enviado era el de admin.
+    if (response.status === 401) {
+        const isLoginAttempt =
+            endpoint.startsWith('/auth/admin/login') ||
+            endpoint.startsWith('/auth/customer/');
+
+        if (!isLoginAttempt && adminToken && token === adminToken) {
+            localStorage.removeItem('token');
+            sessionStorage.removeItem('caretto.auth.v1');
+            sessionStorage.removeItem('caretto.user');
+            window.dispatchEvent(new CustomEvent('caretto:session-expired'));
+        } else if (!isLoginAttempt && !adminToken && customerToken) {
+            // Token de cliente vencido: se descarta para reintentar sin él.
+            localStorage.removeItem('caretto.customer.token');
+        }
     }
 
     if (!response.ok) {

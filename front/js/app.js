@@ -2,6 +2,10 @@
    Caretto · tienda en línea
    SPA de una página con rutas por hash y estado en localStorage.
    ========================================================= */
+import { api, ApiError } from './api/client.js';
+import { saveCustomer, customerEmail } from './api/customerSession.js';
+import { renderLoading, renderError, renderEmpty } from './ui/components.js';
+
 (function () {
   'use strict';
 
@@ -25,6 +29,7 @@
     { id: 'p4', group: 'dia', name: 'Tarta de uva', desc: 'Tarta de uva fresca sobre crema.', price: 55 }
   ];
 
+  // Solo lo usa el wizard de pedido personalizado (ARCHIVADO, ver más abajo).
   const CUSTOM_TYPES = {
     pastel: {
       label: 'Pastel',
@@ -85,7 +90,17 @@
   const pad = (n) => String(n).padStart(2, '0');
 
   const toISODate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const todayISO = () => toISODate(new Date());
+  // "Hoy" siempre en horario de CDMX, igual que el backend (AppConfig.clock)
+  // y que el mock: si el navegador está en otra zona, la fecha que se pide a
+  // la API sigue siendo la correcta.
+  const todayISO = () => new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(new Date());
+
+  // '14:00:00' → '14:00' (la API devuelve LocalTime completo)
+  const shortTime = (t) => (typeof t === 'string' && t.length >= 5 ? t.slice(0, 5) : String(t || ''));
+
+  const validEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 
   function addDaysISO(iso, days) {
     const d = new Date(iso + 'T00:00:00');
@@ -171,16 +186,40 @@
     availability: loadJSON(LS.availability, {}) || {},
     blocked: new Set(Array.isArray(savedBlocked) ? savedBlocked.filter((s) => SLOTS.includes(s)) : []),
     confirmation: null,
-    custom: { step: 1, sub: 1, type: '', detailDone: false, details: {} }
+    custom: { step: 1, sub: 1, type: '', detailDone: false, details: {} },
+    // Datos públicos de la API (D3-L1)
+    menu: null,            // { menu_day_id, date, items[] } de GET /menu/today
+    menuState: 'IDLE',     // IDLE | LOADING | SUCCESS | EMPTY | ERROR
+    slots: [],             // [{ slot_id, time, is_available, spots_left }]
+    slotsState: 'IDLE',    // IDLE | LOADING | SUCCESS | EMPTY | ERROR
+    otpAvailable: true,    // false cuando el backend aún no implementa OTP
+    sending: false         // evita doble envío de POST /orders
   };
 
   const getProduct = (id) => PRODUCTS.find((p) => p.id === id);
   const isActive = (id) => state.availability[id] !== false;
+
+  // Fusión del catálogo local con el menú real de la API (emparejado por
+  // nombre): de la API salen product_id, price y stock_available; del
+  // catálogo local, el grupo (fijo/del día) y la descripción de respaldo.
+  const apiItemFor = (p) => (state.menu && p
+    ? state.menu.items.find((i) => i.name === p.name) || null
+    : null);
+  const priceOf = (p) => {
+    const item = apiItemFor(p);
+    return item ? Number(item.price) : Number((p && p.price) || 0);
+  };
+  // null = el menú de la API aún no cargó (no se puede límitar nada aún)
+  const stockOf = (p) => {
+    const item = apiItemFor(p);
+    return item ? Number(item.stock_available || 0) : null;
+  };
+
   const cartEntries = () => Object.keys(state.cart)
     .map((id) => ({ product: getProduct(id), qty: state.cart[id] }))
     .filter((e) => e.product && e.qty > 0);
   const cartCount = () => cartEntries().reduce((n, e) => n + e.qty, 0);
-  const cartTotal = () => cartEntries().reduce((n, e) => n + e.qty * Number(e.product.price || 0), 0);
+  const cartTotal = () => cartEntries().reduce((n, e) => n + e.qty * priceOf(e.product), 0);
 
   function persistCart() { saveJSON(LS.cart, state.cart); }
 
@@ -189,6 +228,10 @@
     if (!product) return;
     if (delta > 0 && !isActive(id)) return;
     const next = Math.max(0, (state.cart[id] || 0) + delta);
+    // Si el menú de la API ya cargó, no deja pasar de stock_available:
+    // el backend rechazaría el pedido con INSUFFICIENT_STOCK.
+    const stock = stockOf(product);
+    if (delta > 0 && stock !== null && next > stock) return;
     if (next === 0) delete state.cart[id];
     else state.cart[id] = next;
     persistCart();
@@ -196,44 +239,117 @@
     renderCart();
   }
 
+  /* ===================== Datos públicos (API) ===================== */
+
+  async function loadMenu() {
+    if (state.menuState === 'LOADING') return;
+    state.menuState = 'LOADING';
+    renderHomeMenu();
+    try {
+      const data = await api.getTodayMenu();
+      const items = Array.isArray(data && data.items) ? data.items : [];
+      state.menu = {
+        menuDayId: data && data.menu_day_id,
+        date: (data && data.date) || todayISO(),
+        items,
+      };
+      state.menuState = items.length ? 'SUCCESS' : 'EMPTY';
+    } catch (err) {
+      state.menu = null;
+      // 404 MENU_NOT_FOUND = "hoy no hay menú publicado": no es un error
+      // para el usuario, es el estado vacío (decisión anotada en el contrato).
+      state.menuState = (err instanceof ApiError && err.status === 404) ? 'EMPTY' : 'ERROR';
+    }
+    renderHomeMenu();
+  }
+
+  async function loadSlots() {
+    if (state.slotsState === 'LOADING') return;
+    state.slotsState = 'LOADING';
+    refreshPickupOptions();
+    try {
+      const data = await api.getSlots(todayISO());
+      state.slots = Array.isArray(data) ? data : [];
+      state.slotsState = state.slots.length ? 'SUCCESS' : 'EMPTY';
+    } catch (err) {
+      state.slots = [];
+      state.slotsState = 'ERROR';
+    }
+    refreshPickupOptions();
+  }
+
+  // Tras un fallo de pedido (SLOT_FULL, INSUFFICIENT_STOCK...) el estado del
+  // servidor cambió: se recargan menú y franjas para reflejarlo.
+  function reloadPublicData() {
+    state.menuState = 'IDLE';
+    state.slotsState = 'IDLE';
+    loadMenu();
+    loadSlots();
+  }
+
+  window.reintentarMenu = () => { state.menuState = 'IDLE'; loadMenu(); };
+  window.reintentarSlots = () => { state.slotsState = 'IDLE'; loadSlots(); };
+
   /* ===================== Inicio ===================== */
 
   function renderHomeMenu() {
     const host = $('#homeMenu');
     if (!host) return;
-    host.innerHTML = PRODUCTS.map((p) => {
-      const active = isActive(p.id);
+
+    const date = $('#homeDate');
+    if (date) date.textContent = formatShortDate((state.menu && state.menu.date) || todayISO());
+
+    if (state.menuState === 'IDLE' || state.menuState === 'LOADING') {
+      host.innerHTML = Array.from({ length: 4 }, () =>
+        `<div class="col-6 col-lg-3">${renderLoading()}</div>`).join('');
+      return;
+    }
+
+    if (state.menuState === 'ERROR') {
+      host.innerHTML = `<div class="col-12">${renderError('No pudimos cargar el menú de hoy.', 'window.reintentarMenu()')}</div>`;
+      return;
+    }
+
+    if (state.menuState === 'EMPTY') {
+      host.innerHTML = `<div class="col-12">${renderEmpty('Hoy no hay menú publicado. Vuelve pronto.')}</div>`;
+      return;
+    }
+
+    host.innerHTML = state.menu.items.map((item) => {
+      const local = PRODUCTS.find((p) => p.name === item.name);
+      const stock = Number(item.stock_available || 0);
+      const active = stock > 0 && (!local || isActive(local.id));
+      const desc = item.description || (local && local.desc) || '';
       return `
         <div class="col-6 col-lg-3">
           <div class="panel h-100${active ? '' : ' opacity-75'}">
             <div class="media home-thumb"></div>
             <div class="panel-body d-flex flex-column">
-              <h3 class="h6 mb-1">${esc(p.name)}</h3>
-              <p class="small text-muted mb-2">${esc(p.desc)}</p>
+              <h3 class="h6 mb-1">${esc(item.name)}</h3>
+              <p class="small text-muted mb-2">${esc(desc)}</p>
               <div class="mt-auto d-flex justify-content-between align-items-center gap-2">
-                <span class="price">${formatMoney(p.price)}</span>
+                <span class="price">${formatMoney(Number(item.price))}</span>
                 ${active
                   ? '<a href="#pedido" class="btn btn-caretto-outline btn-sm">Pedir</a>'
-                  : '<span class="pill">No disponible</span>'}
+                  : `<span class="pill">${stock <= 0 ? 'Agotado' : 'No disponible'}</span>`}
               </div>
             </div>
           </div>
         </div>`;
     }).join('');
-
-    const date = $('#homeDate');
-    if (date) date.textContent = formatShortDate(todayISO());
   }
 
   /* ===================== Productos ===================== */
 
   function productCard(p) {
-    const active = isActive(p.id);
+    const stock = stockOf(p);
+    const agotado = stock !== null && stock <= 0;
+    const active = isActive(p.id) && !agotado;
     const qty = state.cart[p.id] || 0;
     let control;
 
     if (!active) {
-      control = '<span class="pill">No disponible</span>';
+      control = `<span class="pill">${agotado ? 'Agotado' : 'No disponible'}</span>`;
     } else if (qty > 0) {
       control = `
         <div class="qty" role="group" aria-label="Cantidad de ${esc(p.name)}">
@@ -253,7 +369,7 @@
             <h3 class="h6 mb-1">${esc(p.name)}</h3>
             <p class="small text-muted mb-3">${esc(p.desc)}</p>
             <div class="mt-auto d-flex justify-content-between align-items-center gap-2">
-              <span class="price">${formatMoney(p.price)}</span>
+              <span class="price">${formatMoney(priceOf(p))}</span>
               ${control}
             </div>
           </div>
@@ -291,7 +407,7 @@
         <div class="cart-item">
           <div class="cart-item-main">
             <span class="cart-item-name">${esc(product.name)}</span>
-            <span class="cart-item-price">${formatMoney(product.price)} / ud.</span>
+            <span class="cart-item-price">${formatMoney(priceOf(product))} / ud.</span>
           </div>
           <div class="cart-item-side">
             <div class="qty qty-sm" role="group" aria-label="Cantidad de ${esc(product.name)}">
@@ -305,7 +421,7 @@
     }
 
     const checkout = $('#checkoutBtn');
-    if (checkout) checkout.disabled = entries.length === 0;
+    if (checkout) checkout.disabled = entries.length === 0 || state.sending;
   }
 
   /* ===================== Horas ===================== */
@@ -313,12 +429,44 @@
   function refreshPickupOptions() {
     const sel = $('#pickupTime');
     if (!sel) return;
+    const help = $('#pickupHelp');
+
+    if (state.slotsState === 'IDLE' || state.slotsState === 'LOADING') {
+      sel.innerHTML = '<option value="">Cargando horarios…</option>';
+      if (help) help.textContent = 'Cargando los horarios de recogida…';
+      return;
+    }
+
+    if (state.slotsState === 'ERROR') {
+      sel.innerHTML = '<option value="">Horarios no disponibles</option>';
+      if (help) help.innerHTML = 'No pudimos cargar los horarios. <a href="#" id="retrySlots">Reintentar</a>';
+      return;
+    }
+
+    if (!state.slots.length) {
+      sel.innerHTML = '<option value="">Sin horarios disponibles</option>';
+      if (help) help.textContent = 'No hay horarios de recogida disponibles hoy.';
+      return;
+    }
+
     const current = sel.value;
-    sel.innerHTML = '<option value="">Elige una hora</option>' + SLOTS.map((s) => {
-      const blocked = state.blocked.has(s);
-      return `<option value="${s}"${blocked ? ' disabled' : ''}>${s}${blocked ? ' · bloqueado' : ''}</option>`;
+    // El value de cada opción es el slot_id real (lo que viaja en el payload).
+    // state.blocked es el bloqueo local del panel de tienda; la API ya omite
+    // los bloqueados de verdad y trae los llenos con is_available:false.
+    sel.innerHTML = '<option value="">Elige una hora</option>' + state.slots.map((s) => {
+      const hm = shortTime(s.time);
+      const blocked = state.blocked.has(hm);
+      const full = !s.is_available || Number(s.spots_left) <= 0;
+      const disabled = blocked || full;
+      const suffix = blocked ? ' · bloqueado' : full ? ' · sin cupo' : '';
+      return `<option value="${s.slot_id}"${disabled ? ' disabled' : ''}>${hm}${suffix}</option>`;
     }).join('');
-    if (current && !state.blocked.has(current)) sel.value = current;
+
+    if (current && Array.from(sel.options).some((o) => o.value === current && !o.disabled)) {
+      sel.value = current;
+    }
+
+    if (help) help.textContent = 'Horario de tienda: 12:00 – 20:00.';
   }
 
   function refreshCustomTimeOptions() {
@@ -342,65 +490,272 @@
 
   /* ===================== Pedido normal ===================== */
 
-  function checkout() {
+  // Mensajes amables por el código estable del contrato (docs/api-design.md §4.1).
+  const ORDER_ERRORS = {
+    SLOT_FULL: 'Ese horario ya no tiene cupo disponible. Elige otro.',
+    SLOT_NOT_FOUND: 'Ese horario ya no existe. Elige otro.',
+    INSUFFICIENT_STOCK: 'No queda suficiente stock de uno de tus productos. Reduce cantidades.',
+    PRODUCT_NOT_FOUND: 'Algún producto ya no está en el menú de hoy.',
+    DUPLICATE_PRODUCT: 'Revisa tu carrito: hay productos repetidos.',
+    INVALID_DATE: 'La fecha de recogida ya no es válida.',
+    MENU_NOT_FOUND: 'Ya no hay menú publicado para hoy.',
+    VALIDATION_ERROR: 'Revisa los datos del pedido.',
+    UNAUTHORIZED: 'Necesitamos tu correo para identificar el pedido.',
+    RATE_LIMITED: 'Demasiados intentos. Espera un momento.',
+    INTERNAL_ERROR: 'El servidor falló. Intenta de nuevo en unos minutos.',
+  };
+
+  function orderErrorMessage(err) {
+    // Sin ApiError fue un fallo de red (fetch rechazado), igual que en loginAdmin.
+    if (!(err instanceof ApiError)) return 'No pudimos conectar con el servidor. Revisa tu conexión.';
+    if (err.status === 0) return 'No pudimos conectar con el servidor. Revisa tu conexión.';
+    if (err.status >= 500) return 'El servidor falló. Inténtalo de nuevo en un momento.';
+    return ORDER_ERRORS[err.code] || err.message || 'No pudimos procesar tu pedido.';
+  }
+
+  function showCheckoutError(msg) {
+    const el = $('#checkoutError');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('d-none');
+    el.classList.add('d-block');
+  }
+
+  function hideCheckoutError() {
+    const el = $('#checkoutError');
+    if (!el) return;
+    el.classList.add('d-none');
+    el.classList.remove('d-block');
+  }
+
+  async function checkout() {
     const entries = cartEntries();
-    if (!entries.length) return;
+    if (!entries.length || state.sending) return;
 
-    const delivery = $('#deliveryToggle').checked;
+    const nameEl = $('#orderName');
+    const emailEl = $('#orderEmail');
+    const name = (nameEl.value || '').trim();
+    const email = (emailEl.value || '').trim();
     let valid = true;
-    let pickup = '';
-    let windowId = '';
 
-    if (delivery) {
-      windowId = $('#deliveryWindow').value;
-      const el = $('#deliveryWindow');
-      if (!windowId) { el.classList.add('is-invalid'); valid = false; }
-      else el.classList.remove('is-invalid');
-    } else {
-      pickup = $('#pickupTime').value;
-      const el = $('#pickupTime');
-      if (!pickup || state.blocked.has(pickup)) { el.classList.add('is-invalid'); valid = false; }
-      else el.classList.remove('is-invalid');
-    }
+    // Recogida en tienda: es lo único que contempla el contrato
+    // (POST /orders lleva slot_id; ver api-design.md §4.1).
+    const el = $('#pickupTime');
+    const opt = el.selectedOptions[0];
+    // Una opción deshabilitada es un slot lleno o bloqueado.
+    if (!el.value || !opt || opt.disabled) { el.classList.add('is-invalid'); valid = false; }
+
+    if (!name) { nameEl.classList.add('is-invalid'); valid = false; }
+    if (!validEmail(email)) { emailEl.classList.add('is-invalid'); valid = false; }
     if (!valid) return;
 
-    const win = CONFIG.deliveryWindows.find((w) => w.id === windowId);
-    const store = ordersStore();
-    const order = {
-      code: newOrderCode(store),
-      customer: ($('#orderName').value || '').trim() || 'Cliente sin nombre',
-      time: delivery && win ? win.start : pickup,
-      mode: delivery ? 'delivery' : 'pickup',
-      windowLabel: delivery && win ? win.label : '',
-      items: entries.map((e) => ({ name: e.product.name, qty: e.qty, price: Number(e.product.price) || 0 })),
-      total: cartTotal(),
-      status: 'pendiente',
-      createdAt: Date.now()
-    };
-    store.list.push(order);
-    saveJSON(LS.orders, store);
+    hideCheckoutError();
 
-    state.confirmation = { kind: 'normal', order };
+    // ---- Recogida: pedido real contra la API ----
+    const slotId = Number(el.value);
+    const items = entries.map((e) => {
+      const item = apiItemFor(e.product);
+      return item ? { product_id: item.product_id, quantity: e.qty } : null;
+    });
 
-    state.cart = {};
-    persistCart();
+    if (items.some((i) => i === null)) {
+      showCheckoutError('Algún producto de tu carrito ya no está en el menú de hoy. Quítalo y vuelve a intentar.');
+      return;
+    }
 
-    const toggle = $('#deliveryToggle');
-    if (toggle) toggle.checked = false;
-    const fields = $('#deliveryFields');
-    if (fields) fields.hidden = true;
-    const pickupWrap = $('#pickupWrap');
-    if (pickupWrap) pickupWrap.hidden = false;
-    const pickupSel = $('#pickupTime');
-    if (pickupSel) { pickupSel.value = ''; pickupSel.classList.remove('is-invalid'); }
-    const winSel = $('#deliveryWindow');
-    if (winSel) { winSel.value = ''; winSel.classList.remove('is-invalid'); }
+    const btn = $('#checkoutBtn');
+    state.sending = true;
+    btn.disabled = true;
+    btn.textContent = 'Enviando…';
+
+    try {
+      const res = await api.createOrder({
+        slot_id: slotId,
+        customer_name: name,
+        customer_email: email,
+        items,
+      });
+
+      const order = {
+        code: res.order_public_id,
+        customer: name,
+        time: shortTime(res.pickup_time),
+        mode: 'pickup',
+        items: entries.map((e) => ({ name: e.product.name, qty: e.qty, price: priceOf(e.product) })),
+        total: Number(res.total) || 0,
+        status: 'pendiente',
+        message: res.message,
+        createdAt: Date.now(),
+      };
+
+      // Se anota también en el almacén local para que el panel de tienda lo muestre.
+      const store = ordersStore();
+      store.list.push({ ...order, code: newOrderCode(store) });
+      saveJSON(LS.orders, store);
+
+      state.confirmation = { kind: 'normal', order };
+
+      state.cart = {};
+      persistCart();
+      if (email) saveCustomer({ email });
+
+      resetContactFields();
+      $('#pickupTime').value = '';
+
+      renderProducts();
+      renderCart();
+      location.hash = '#confirmacion';
+      // El cupo y el stock cambiaron: se recarga lo público.
+      reloadPublicData();
+    } catch (err) {
+      showCheckoutError(orderErrorMessage(err));
+      // El estado del servidor puede haber cambiado (cupos, stock, menú).
+      reloadPublicData();
+    } finally {
+      state.sending = false;
+      btn.textContent = 'Continuar →';
+      renderCart();
+    }
+  }
+
+  // Tras confirmar un pedido se limpia el nombre; el correo y el estado OTP
+  // se conservan para el siguiente pedido.
+  function resetContactFields() {
     const name = $('#orderName');
-    if (name) name.value = '';
+    if (name) { name.value = ''; name.classList.remove('is-invalid'); }
+  }
 
-    renderProducts();
-    renderCart();
-    location.hash = '#confirmacion';
+  /* ===================== Contacto y OTP ===================== */
+
+  function resetOtpUi() {
+    const wrap = $('#otpVerifyWrap');
+    if (wrap) wrap.hidden = true;
+    const code = $('#otpCode');
+    if (code) { code.value = ''; code.disabled = false; }
+    const verify = $('#verifyCodeBtn');
+    if (verify) verify.disabled = false;
+    const status = $('#otpStatus');
+    if (status) status.textContent = '';
+    syncOtpVisibility();
+  }
+
+  // El bloque OTP solo aparece con un correo válido. Si el backend todavía no
+  // implementa los endpoints (mock hoy, Vanya pendiente), se oculta el botón
+  // y se explica: se puede pedir igualmente solo con el correo.
+  function syncOtpVisibility() {
+    const block = $('#otpBlock');
+    const emailEl = $('#orderEmail');
+    if (!block || !emailEl) return;
+
+    const ok = validEmail((emailEl.value || '').trim());
+    block.hidden = !ok;
+    if (!ok) return;
+
+    if (!state.otpAvailable) {
+      const btn = $('#requestCodeBtn');
+      if (btn) btn.hidden = true;
+      const status = $('#otpStatus');
+      if (status && !status.textContent) {
+        status.textContent = 'La verificación por código aún no está disponible; puedes continuar con tu correo.';
+      }
+    }
+  }
+
+  function initContact() {
+    const emailEl = $('#orderEmail');
+    if (!emailEl) return;
+
+    const saved = customerEmail();
+    if (saved) emailEl.value = saved;
+    syncOtpVisibility();
+
+    emailEl.addEventListener('input', () => {
+      // El código OTP corresponde a un correo concreto: al cambiarlo se resetea.
+      resetOtpUi();
+      syncOtpVisibility();
+    });
+
+    const requestCodeBtn = $('#requestCodeBtn');
+    if (requestCodeBtn) requestCodeBtn.addEventListener('click', requestCode);
+
+    const verifyCodeBtn = $('#verifyCodeBtn');
+    if (verifyCodeBtn) verifyCodeBtn.addEventListener('click', verifyCode);
+  }
+
+  async function requestCode() {
+    const emailEl = $('#orderEmail');
+    const email = (emailEl.value || '').trim();
+    if (!validEmail(email)) { emailEl.classList.add('is-invalid'); return; }
+
+    const btn = $('#requestCodeBtn');
+    const status = $('#otpStatus');
+    btn.disabled = true;
+    status.textContent = 'Enviando…';
+
+    try {
+      const res = await api.requestCode(email);
+      // Respuesta idéntica exista o no la cuenta (no revela correos registrados).
+      status.textContent = (res && res.message) || 'Si el correo está registrado, recibirás un código.';
+      const wrap = $('#otpVerifyWrap');
+      if (wrap) wrap.hidden = false;
+      const code = $('#otpCode');
+      if (code) code.focus();
+    } catch (err) {
+      handleOtpError(err, btn, status, 'No pudimos enviar el código. Intenta de nuevo.');
+    } finally {
+      if (!btn.hidden) btn.disabled = false;
+    }
+  }
+
+  async function verifyCode() {
+    const email = ($('#orderEmail').value || '').trim();
+    const codeEl = $('#otpCode');
+    const code = (codeEl.value || '').trim();
+    if (!code) { codeEl.classList.add('is-invalid'); return; }
+
+    const btn = $('#verifyCodeBtn');
+    const status = $('#otpStatus');
+    btn.disabled = true;
+    codeEl.disabled = true;
+    status.textContent = 'Verificando…';
+
+    try {
+      const res = await api.verifyCode(email, code);
+      saveCustomer({ email, token: res && res.token, user: res && res.user });
+      status.textContent = 'Correo verificado ✓';
+      codeEl.value = '';
+      const wrap = $('#otpVerifyWrap');
+      if (wrap) wrap.hidden = true;
+    } catch (err) {
+      codeEl.disabled = false;
+      handleOtpError(err, btn, status, 'No pudimos verificar el código. Intenta de nuevo.');
+      if (err instanceof ApiError && err.code === 'INVALID_OTP') codeEl.focus();
+    } finally {
+      if (!btn.hidden) btn.disabled = false;
+    }
+  }
+
+  function handleOtpError(err, btn, status, fallback) {
+    if (err instanceof ApiError && err.status === 404) {
+      // El backend/mock aún no implementa OTP: degradar a solo correo.
+      state.otpAvailable = false;
+      const requestBtn = $('#requestCodeBtn');
+      if (requestBtn) requestBtn.hidden = true;
+      btn.hidden = true;
+      const wrap = $('#otpVerifyWrap');
+      if (wrap) wrap.hidden = true;
+      status.textContent = 'La verificación por código aún no está disponible; puedes continuar con tu correo.';
+      return;
+    }
+    if (err instanceof ApiError && err.code === 'RATE_LIMITED') {
+      status.textContent = 'Demasiadas solicitudes. Espera un momento y vuelve a intentar.';
+      return;
+    }
+    if (err instanceof ApiError && err.code === 'INVALID_OTP') {
+      status.textContent = 'El código no es correcto o expiró.';
+      return;
+    }
+    status.textContent = (err instanceof ApiError && err.message) ? err.message : fallback;
   }
 
   /* ===================== Pedidos del panel ===================== */
@@ -408,32 +763,32 @@
   function seedOrders() {
     return [
       {
-        code: 'C-1041', customer: 'Mariana López', time: '12:30', mode: 'pickup', windowLabel: '',
+        code: 'C-1041', customer: 'Mariana López', time: '12:30', mode: 'pickup',
         items: [{ name: 'Croissant de chocolate', qty: 2, price: 35 }, { name: 'Tarta de frambuesa', qty: 1, price: 55 }],
         total: 125, status: 'pendiente'
       },
       {
-        code: 'C-1042', customer: 'Jorge Ruiz', time: '12:30', mode: 'pickup', windowLabel: '',
+        code: 'C-1042', customer: 'Jorge Ruiz', time: '12:30', mode: 'pickup',
         items: [{ name: 'Nido de manzana con queso', qty: 1, price: 48 }, { name: 'Tarta de uva', qty: 1, price: 55 }],
         total: 103, status: 'listo'
       },
       {
-        code: 'C-1043', customer: 'Sofía Herrera', time: '13:00', mode: 'pickup', windowLabel: '',
+        code: 'C-1043', customer: 'Sofía Herrera', time: '13:00', mode: 'pickup',
         items: [{ name: 'Nido de manzana con queso', qty: 4, price: 48 }],
         total: 192, status: 'pendiente'
       },
       {
-        code: 'C-1044', customer: 'Diego Salas', time: '14:30', mode: 'delivery', windowLabel: '14:00 – 16:00',
+        code: 'C-1044', customer: 'Diego Salas', time: '14:30', mode: 'pickup',
         items: [{ name: 'Tarta de frambuesa', qty: 1, price: 55 }],
         total: 55, status: 'pendiente'
       },
       {
-        code: 'C-1045', customer: 'Ana Torres', time: '18:00', mode: 'pickup', windowLabel: '',
+        code: 'C-1045', customer: 'Ana Torres', time: '18:00', mode: 'pickup',
         items: [{ name: 'Croissant de chocolate', qty: 6, price: 35 }],
         total: 210, status: 'entregado'
       },
       {
-        code: 'C-1046', customer: 'Luis Medina', time: '19:00', mode: 'pickup', windowLabel: '',
+        code: 'C-1046', customer: 'Luis Medina', time: '19:00', mode: 'pickup',
         items: [{ name: 'Tarta de uva', qty: 1, price: 55 }, { name: 'Tarta de frambuesa', qty: 1, price: 55 }],
         total: 110, status: 'listo'
       }
@@ -482,7 +837,6 @@
   }
 
   function renderNormalConfirmation(host, order) {
-    const isDelivery = order.mode === 'delivery';
     const lines = order.items.map((item) => `
       <li class="d-flex justify-content-between gap-3 py-2 border-bottom">
         <span>${item.qty} × ${esc(item.name)}</span>
@@ -498,7 +852,7 @@
           <div class="d-flex flex-wrap gap-2 align-items-center">
             <span class="confirm-code">${esc(order.code)}</span>
             <span class="pill">Pedido normal</span>
-            <span class="pill">${isDelivery ? 'Envío (excepción)' : 'Recogida en tienda'}</span>
+            <span class="pill">Recogida en tienda</span>
           </div>
         </div>
       </div>
@@ -510,8 +864,8 @@
             <span>Cliente</span><strong>${esc(order.customer)}</strong>
           </div>
           <div class="d-flex justify-content-between small mb-3">
-            <span>${isDelivery ? 'Franja de envío' : 'Hora de recogida'}</span>
-            <strong>${isDelivery ? esc(order.windowLabel) : esc(order.time)}</strong>
+            <span>Hora de recogida</span>
+            <strong>${esc(order.time)}</strong>
           </div>
           <ul class="list-unstyled mb-3">${lines}</ul>
           <div class="d-flex justify-content-between align-items-center">
@@ -523,9 +877,7 @@
 
       <div class="next-step mb-4">
         <h2 class="h6">Siguiente paso</h2>
-        <p class="small mb-0">${isDelivery
-          ? `Te llamaremos para confirmar el envío en la franja ${esc(order.windowLabel)} y el coste. El envío solo se acepta en casos excepcionales.`
-          : `Tu pedido estará listo a las ${esc(order.time)}. Pasa a recogerlo por la tienda dentro del horario de 12:00 a 20:00.`}</p>
+        <p class="small mb-0">Tu pedido estará listo a las ${esc(order.time)}. Pasa a recogerlo por la tienda dentro del horario de 12:00 a 20:00.</p>
       </div>
 
       <div class="d-flex flex-wrap gap-2">
@@ -591,7 +943,10 @@
       </div>`;
   }
 
-  /* ===================== Pedido personalizado ===================== */
+  /* ============ Pedido personalizado — ARCHIVADO (fuera del MVP) ============
+     Capa 2, ver docs/PLAN_SPRINT.md. El HTML de este wizard ya no existe en
+     index.html y la ruta no está en ROUTES, así que nada de este bloque es
+     alcanzable. Se conserva intacto para reactivarlo cuando toque. */
 
   function prepareCustom() {
     const min = addDaysISO(todayISO(), CONFIG.minCustomDays);
@@ -1070,9 +1425,6 @@
   }
 
   function orderRow(o) {
-    const mode = o.mode === 'delivery'
-      ? `Envío · ${esc(o.windowLabel || '')}`
-      : 'Recogida';
     const items = (o.items || []).map((i) => `${i.qty} × ${esc(i.name)}`).join(' · ');
     const id = `status-${o.code}`;
 
@@ -1082,7 +1434,7 @@
           <div class="d-flex flex-wrap align-items-center gap-2">
             <span class="pill">${esc(o.code)}</span>
             <strong>${esc(o.customer)}</strong>
-            <span class="pill">${mode}</span>
+            <span class="pill">Recogida</span>
           </div>
           <div class="small text-muted mt-1">${items}</div>
         </div>
@@ -1175,7 +1527,7 @@
 
   /* ===================== Rutas ===================== */
 
-  const ROUTES = ['inicio', 'pedido', 'personalizado', 'confirmacion', 'login', 'panel'];
+  const ROUTES = ['inicio', 'pedido', 'confirmacion', 'login', 'panel'];
 
   function getRoute() {
     const hash = (location.hash || '').replace(/^#\/?/, '');
@@ -1188,7 +1540,6 @@
 
   function showRoute() {
     let route = getRoute();
-    if (route === 'personalizado') route = 'pedido';
     if (route === 'panel' && !isAuthed()) route = 'login';
     if (route === 'login' && isAuthed()) route = 'panel';
 
@@ -1206,7 +1557,6 @@
 
     if (route === 'inicio') renderHomeMenu();
     if (route === 'pedido') { renderProducts(); renderCart(); refreshPickupOptions(); }
-    if (route === 'personalizado') { prepareCustom(); syncCustomDelivery(); }
     if (route === 'confirmacion') renderConfirmation();
     if (route === 'panel') renderPanel();
 
@@ -1231,6 +1581,13 @@
         } else {
           go();
         }
+        return;
+      }
+
+      const retrySlots = event.target.closest('#retrySlots');
+      if (retrySlots) {
+        event.preventDefault();
+        window.reintentarSlots();
         return;
       }
 
@@ -1304,21 +1661,6 @@
     const checkoutBtn = $('#checkoutBtn');
     if (checkoutBtn) checkoutBtn.addEventListener('click', checkout);
 
-    const deliveryToggle = $('#deliveryToggle');
-    if (deliveryToggle) {
-      deliveryToggle.addEventListener('change', () => {
-        const on = deliveryToggle.checked;
-        const fields = $('#deliveryFields');
-        const pickupWrap = $('#pickupWrap');
-        if (fields) fields.hidden = !on;
-        if (pickupWrap) pickupWrap.hidden = on;
-        const pickup = $('#pickupTime');
-        const win = $('#deliveryWindow');
-        if (pickup) pickup.classList.remove('is-invalid');
-        if (win) win.classList.remove('is-invalid');
-      });
-    }
-
     const cartBarBtn = $('#cartBarBtn');
     if (cartBarBtn) {
       cartBarBtn.addEventListener('click', () => {
@@ -1381,15 +1723,18 @@
     renderProducts();
     renderCart();
     refreshPickupOptions();
-    fillWindowSelect($('#deliveryWindow'));
     fillWindowSelect($('#cWindow'));
     initTypeCards();
     prepareCustom();
     setCustomStep(1, false);
     setSubStep(1);
     syncCustomDelivery();
+    initContact();
     bindEvents();
     showRoute();
+    // Datos reales de la API (D3-L1): menú de hoy y franjas de recogida.
+    loadMenu();
+    loadSlots();
   }
 
   init();
