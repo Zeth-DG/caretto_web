@@ -9,6 +9,8 @@ import lombok.Setter;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 @Entity
@@ -39,6 +41,23 @@ public class Order {
 
     @Column(nullable = false, precision = 10, scale = 2)
     private BigDecimal total;
+
+    // Nota opcional del cliente (V5). Límite validado en el DTO: 500 caracteres.
+    @Column(columnDefinition = "text")
+    private String note;
+
+    // Snapshot de los datos de contacto del cliente (V6).
+    @Column(name = "customer_name", length = 120)
+    private String customerName;
+
+    @Column(name = "customer_phone", length = 20)
+    private String customerPhone;
+
+    @Column(name = "customer_email", length = 255)
+    private String customerEmail;
+
+    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<OrderItem> items = new ArrayList<>();
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

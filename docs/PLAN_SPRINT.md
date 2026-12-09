@@ -134,16 +134,17 @@ caretto/
 > Ajustar el DDL original (MySQL) a PostgreSQL. Usar Flyway.
 
 ### 3.1 Tablas mínimas
-- `users` (id, public_id, email unique, role `CUSTOMER|ADMIN`, password_hash nullable, name, phone, is_active, created_at).
-- `auth_otp_codes` (id, email, code_hash, purpose, expires_at, attempts, max_attempts, consumed_at, created_at, request_ip).
-- `auth_sessions` o tokens de refresh (si se usa refresh); alternativo MVP: sesión server-side/JWT corto con revocación simple.
-- `products` (id, public_id, name, description, category `fijo|del_dia`, price_cents, image_url, is_active, sort_order).
-- `menu_days` (menu_date PK, is_published, published_at, updated_by).
-- `daily_menu_items` (id, menu_date FK, product_id FK, price_cents, is_listed, is_available, max_qty nullable, sold_qty, sort_order, unique(menu_date, product_id)).
-- `pickup_slots` (id, slot_date, slot_time, capacity, booked_count, is_blocked, unique(slot_date, slot_time)).
-- `orders` (id, public_id, user_id FK, status, fulfillment=`pickup`, pickup_slot_id FK, pickup_date, pickup_time, customer_name/email/phone, notes, subtotal_cents, total_cents, currency='MXN', created_at).
-- `order_items` (id, order_id FK, product_id FK nullable, product_name snapshot, unit_price_cents, qty, line_total_cents).
-- `audit_log` (opcional P1, recomendado) para acciones admin/auth sensibles.
+> **Estado real:** lo implementado en `backend/.../db/migration/V1__init.sql` (más V2–V6) es la fuente de verdad; se lista aquí el esquema real, no el DDL original.
+- `users` (id, public_id, email unique, rol `CUSTOMER|ADMIN`, password_hash nullable, preferences jsonb, created_at, updated_at).
+- `auth_otp_codes` (id, user_id FK, code, expires_at, is_used).
+- `auth_sessions` o tokens de refresh (si se usa refresh); alternativo MVP: sesión server-side/JWT corto con revocación simple. *(pendiente)*
+- `products` (id, name, description, **base_price NUMERIC(10,2)**, image_url, attributes jsonb, is_active). *Sin `price_cents`: los precios van en MXN, igual que en la API.*
+- `menu_days` (id, menu_date unique, is_published, created_at).
+- `daily_menu_items` (id, menu_day_id FK, product_id FK, **stock_limit INTEGER**, **price_override NUMERIC(10,2) nullable**, unique(menu_day_id, product_id)). *No hay `sold_qty`: lo vendido se calcula con `SUM(order_items.quantity)`.*
+- `pickup_slots` (id, slot_date, slot_time, **max_capacity**, **current_orders**, is_blocked (V2), unique(slot_date, slot_time)).
+- `orders` (id, public_id, user_id FK, slot_id FK, status, total NUMERIC(10,2), note (V5), customer_name/phone/email (V6), created_at, updated_at).
+- `order_items` (id, order_id FK, product_id FK, product_name snapshot (V3), quantity, unit_price NUMERIC(10,2), subtotal NUMERIC(10,2)).
+- `audit_log` (opcional P1, recomendado) para acciones admin/auth sensibles. *(pendiente)*
 
 ### 3.2 Reglas de datos
 - `order_items` guarda **snapshot** de nombre/precio.

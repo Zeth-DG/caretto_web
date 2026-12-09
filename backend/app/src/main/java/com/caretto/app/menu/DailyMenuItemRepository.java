@@ -5,6 +5,7 @@ import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import java.util.Optional;
 
 public interface DailyMenuItemRepository extends JpaRepository<DailyMenuItem, Long> {
 
@@ -15,4 +16,5 @@ public interface DailyMenuItemRepository extends JpaRepository<DailyMenuItem, Lo
                 order by p.name asc
             """)
     List<DailyMenuItem> findByMenuDayId(@Param("menuDayId") Long menuDayId);
+    Optional<DailyMenuItem> findByMenuDayIdAndProductId(Long menuDayId, Long productId);
 }

@@ -1,64 +1,93 @@
 package com.caretto.app.menu;
 
-import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.time.ZoneId;
-import java.util.List;
-
+import com.caretto.app.common.ApiException;
+import com.caretto.app.orders.OrderItemRepository;
+import com.caretto.app.orders.OrderStatus;
+import com.caretto.app.orders.SoldQuantityRow;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * GET /api/v1/menu/today (ver docs/openapi.yaml → Menu).
+ *
+ * `price` es el precio final del día en MXN (price_override si existe, si no
+ * base_price) y `stock_available` son unidades reales: stock_limit menos lo
+ * ya vendido para esa fecha, sin bajar de 0.
+ */
 @Service
 public class MenuService {
 
-    private static final ZoneId ZONE = ZoneId.of("America/Mexico_City");
-
     private final MenuDayRepository menuDayRepo;
     private final DailyMenuItemRepository itemRepo;
+    private final OrderItemRepository orderItemRepo;
+    // Zona horaria única del sistema (CDMX): ver AppConfig.clock().
+    private final Clock clock;
 
-    public MenuService(MenuDayRepository menuDayRepo, DailyMenuItemRepository itemRepo) {
+    public MenuService(MenuDayRepository menuDayRepo,
+                       DailyMenuItemRepository itemRepo,
+                       OrderItemRepository orderItemRepo,
+                       Clock clock) {
         this.menuDayRepo = menuDayRepo;
         this.itemRepo = itemRepo;
+        this.orderItemRepo = orderItemRepo;
+        this.clock = clock;
     }
 
     public MenuTodayResponse getTodayMenu() {
-        LocalDate today = LocalDate.now(ZONE);
+        LocalDate today = LocalDate.now(clock);
 
         return menuDayRepo.findByMenuDateAndPublishedTrue(today)
                 .map(menuDay -> {
+                    Map<Long, Long> soldByProduct = soldByProduct(today);
+
                     List<MenuItemDto> items = itemRepo.findByMenuDayId(menuDay.getId())
                             .stream()
-                            .map(this::toDto)
+                            .map(d -> toDto(d, soldByProduct))
                             .toList();
-                    return new MenuTodayResponse(today, true, items);
+
+                    return new MenuTodayResponse(menuDay.getId(), today, items);
                 })
-                .orElseGet(() -> MenuTodayResponse.empty(today));
+                // Sin menú publicado hoy el contrato pide 404 MENU_NOT_FOUND
+                // (docs/openapi.yaml → GET /menu/today), no un 200 vacío.
+                .orElseThrow(() -> new ApiException(
+                        "MENU_NOT_FOUND", "No hay menú publicado para hoy.", 404));
     }
 
-    private MenuItemDto toDto(DailyMenuItem d) {
+    /** Unidades ya vendidas de cada producto en la fecha dada (una sola query). */
+    private Map<Long, Long> soldByProduct(LocalDate date) {
+        Map<Long, Long> sold = new HashMap<>();
+        for (SoldQuantityRow row : orderItemRepo.sumSoldQuantityGroupedByProduct(date, OrderStatus.CANCELLED)) {
+            sold.put(row.productId(), row.soldQuantity());
+        }
+        return sold;
+    }
+
+    private MenuItemDto toDto(DailyMenuItem d, Map<Long, Long> soldByProduct) {
         Product p = d.getProduct();
 
-        // 1. Resolver precio: si hay override en el día, lo usamos. Si no, el base del producto.
+        // Precio del día: override en la entrada del menú, si no el base.
         BigDecimal finalPrice = d.getPriceOverride() != null
                 ? d.getPriceOverride()
                 : p.getBasePrice();
 
-        // Convertir BigDecimal (ej. 25.50) a entero en centavos (2550)
-        int priceCents = finalPrice != null
-                ? finalPrice.movePointRight(2).intValueExact()
-                : 0;
-
-        // 2. Disponibilidad: > 0 significa disponible.
-        // (Si en tu negocio 0 significa "ilimitado", cambia esta línea a: d.getStockLimit() == 0 || d.getStockLimit() > 0)
-        boolean available = d.getStockLimit() != null && d.getStockLimit() > 0;
+        // Stock real: límite del día menos lo vendido, sin bajar de 0.
+        int stockLimit = d.getStockLimit() == null ? 0 : d.getStockLimit();
+        long sold = soldByProduct.getOrDefault(p.getId(), 0L);
+        int stockAvailable = (int) Math.max(0, stockLimit - sold);
 
         return new MenuItemDto(
-                d.getId(),
                 p.getId(),
                 p.getName(),
                 p.getDescription(),
-                priceCents,
-                available,
-                p.getImageUrl()
+                finalPrice,
+                p.getImageUrl(),
+                stockAvailable
         );
     }
 }

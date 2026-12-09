@@ -42,7 +42,7 @@ Cualquier cambio en este documento debe ser notificado al equipo de Frontend y B
 - **Base URL:** `/api/v1`
 - **Autenticación:** token JWT en el header `Authorization: Bearer <token>`.
 - **Roles:** `CUSTOMER` (cliente) y `ADMIN` (panel). Las rutas `/admin/**` exigen `role = 'ADMIN'`.
-- **Zona horaria:** `America/Mexico_City` (UTC-6 todo el año, sin horario de verano). Los campos `date` y `time` son hora local de CDMX; los timestamps usan ISO 8601 con offset (`2024-05-20T08:30:00-06:00`).
+- **Zona horaria:** `America/Mexico_City` (UTC-6 todo el año, sin horario de verano). Los campos `date` y `time` son hora local de CDMX; los timestamps usan ISO 8601 con offset (`2024-05-20T08:30:00-06:00`). En el backend, «hoy» se calcula siempre con el bean `Clock` de `AppConfig` (zona fija CDMX), nunca con `LocalDate.now()` sin zona: así la fecha no depende del huso horario de la JVM.
 - **Moneda:** todos los montos están en **MXN** (peso mexicano) con dos decimales (`price`, `total`, `unit_price`, `subtotal`, `base_price`, `price_override`).
 - **Paginación:** los listados aceptan `page` (base 1, default `1`) y `page_size` (default `20`, máximo `100`), y responden con `{ items, page, page_size, total_items, total_pages }`.
 - **Formato de error estándar:** todos los errores (4xx y 5xx) devuelven el siguiente JSON:
@@ -58,19 +58,19 @@ Cualquier cambio en este documento debe ser notificado al equipo de Frontend y B
 }
 ```
 
-- **Códigos HTTP:** `400` validación o conflicto de negocio, `401` no autenticado, `403` autenticado sin permisos, `404` recurso inexistente, `429` demasiadas solicitudes, `500` error interno, `503` servicio no disponible.
+- **Códigos HTTP:** `400` validación de la petición, `401` no autenticado, `403` autenticado sin permisos, `404` recurso inexistente, `409` conflicto con el estado actual del servidor, `422` petición correcta que incumple una regla de negocio, `429` demasiadas solicitudes, `500` error interno, `503` servicio no disponible.
 - **Códigos de error estables:** `code` es legible por máquina y no cambia; `message` es texto para humanos y puede ajustarse.
 
 | `code`                    | HTTP | Significado                                        |
 | ------------------------- | ---- | -------------------------------------------------- |
 | `VALIDATION_ERROR`        | 400  | Datos faltantes o inválidos                        |
-| `INVALID_DATE`            | 400  | Fecha ausente o mal formada                        |
-| `SLOT_FULL`               | 400  | Slot sin cupo disponible                           |
-| `INSUFFICIENT_STOCK`      | 400  | Stock insuficiente para uno o más productos        |
+| `INVALID_DATE`            | 400 / 422 | 400: fecha ausente o mal formada · 422: fecha bien formada pero en el pasado |
+| `SLOT_FULL`               | 409  | Slot sin cupo: el estado del servidor cambió (otro cliente se llevó el último cupo) |
+| `INSUFFICIENT_STOCK`      | 409  | Stock insuficiente: el stock publicado cambió en el servidor |
 | `PRODUCT_NOT_FOUND`       | 400  | Producto inexistente al armar menú o pedido        |
 | `DUPLICATE_PRODUCT`       | 400  | Producto repetido en el menú del día               |
-| `INVALID_STATUS_TRANSITION` | 400 | Transición de estado no permitida                  |
-| `CAPACITY_BELOW_CURRENT`  | 400  | `max_capacity` menor que `current_orders`          |
+| `INVALID_STATUS_TRANSITION` | 409 | Transición de estado no permitida (conflicto con el estado actual del pedido) |
+| `CAPACITY_BELOW_CURRENT`  | 409  | `max_capacity` menor que `current_orders` (conflicto con pedidos existentes) |
 | `INVALID_OTP`             | 400  | Código OTP inválido o expirado                     |
 | `INVALID_CREDENTIALS`     | 401  | Credenciales de administrador incorrectas          |
 | `UNAUTHORIZED`            | 401  | Token ausente o expirado                           |
@@ -78,9 +78,12 @@ Cualquier cambio en este documento debe ser notificado al equipo de Frontend y B
 | `MENU_NOT_FOUND`          | 404  | No hay menú para la fecha                          |
 | `ORDER_NOT_FOUND`         | 404  | Pedido inexistente                                  |
 | `SLOT_NOT_FOUND`          | 404  | Slot inexistente                                    |
+| `NOT_FOUND`               | 404  | Ruta o recurso inexistente                          |
 | `RATE_LIMITED`            | 429  | Demasiadas solicitudes o intentos                  |
 | `INTERNAL_ERROR`          | 500  | Error interno del servidor                         |
 | `SERVICE_UNAVAILABLE`     | 503  | Servicio no disponible (cold start o mantenimiento) |
+
+> **Criterio de asignación (decisión del equipo, D4-Z2):** `400` cuando la petición está mal formada o se contradice a sí misma; `409` cuando el payload es válido pero **el estado del servidor cambió** (otro cliente tomó el cupo, el stock se agotó, el pedido ya no está en ese estado); `422` cuando la petición es válida pero **incumple una regla de negocio** (fecha pasada). El cliente ramifica siempre por `code`, nunca por el status HTTP. Backend, mock y este documento comparten la misma tabla.
 
 ## Resumen de endpoints
 
@@ -284,9 +287,11 @@ Cualquier cambio en este documento debe ser notificado al equipo de Frontend y B
 ]
 ```
 
-**Errores:** `400` `INVALID_DATE` (Fecha inválida o ausente). Retorna array vacío si no hay slots para la fecha.
+**Errores:** `400` `INVALID_DATE` (Fecha ausente o mal formada), `422` `INVALID_DATE` (Fecha anterior a hoy). Retorna array vacío si no hay slots para la fecha.
 
 Los slots con `is_blocked = true` se omiten de esta respuesta. Los slots llenos sí se incluyen con `is_available: false` y `spots_left: 0`.
+
+**Cálculo de «hoy» y «ahora»:** el backend compara `date` y `time` contra el reloj de `AppConfig` (zona `America/Mexico_City`), no contra la zona de la JVM. Un slot de hoy cuya hora ya pasó se devuelve con `is_available: false`; una `date` anterior a hoy responde `422` `INVALID_DATE` sin consultar la base de datos (el `400` del mismo código es solo por formato ausente o inválido).
 
 ---
 
@@ -294,17 +299,21 @@ Los slots con `is_blocked = true` se omiten de esta respuesta. Los slots llenos 
 
 ### 4.1 Crear un pedido
 
-| Campo      | Valor                      |
-| ---------- | -------------------------- |
-| **Método** | `POST`                     |
-| **Ruta**   | `/orders`                  |
-| **Auth**   | Requerida (JWT de cliente) |
+| Campo      | Valor                                            |
+| ---------- | ------------------------------------------------ |
+| **Método** | `POST`                                           |
+| **Ruta**   | `/orders`                                        |
+| **Auth**   | Requerida (JWT de cliente). **Temporal:** mientras no exista login OTP se acepta sin sesión y el cliente se identifica con `customer_email`. |
 
 **Body**
 
 ```json
 {
   "slot_id": 1,
+  "customer_name": "Mariana López",
+  "customer_phone": "5512345678",
+  "customer_email": "mariana@ejemplo.com",
+  "note": "Sin azúcar extra, por favor",
   "items": [
     { "product_id": 10, "quantity": 1 },
     { "product_id": 12, "quantity": 2 }
@@ -312,17 +321,55 @@ Los slots con `is_blocked = true` se omiten de esta respuesta. Los slots llenos 
 }
 ```
 
+| Campo | Tipo | Obligatorio | Límite / regla |
+| --- | --- | --- | --- |
+| `slot_id` | integer | sí | debe existir, no bloqueado y con cupo |
+| `customer_email` | string (email) | sí* | 255 caracteres |
+| `customer_name` | string | no | 120 caracteres |
+| `customer_phone` | string | no | 20 caracteres |
+| `note` | string | no | 500 caracteres |
+| `items[].product_id` | integer | sí | debe estar en el menú publicado de la fecha del slot y activo |
+| `items[].quantity` | integer | sí | ≥ 1; el mismo producto no puede repetirse |
+
+\* obligatorio mientras no haya sesión de cliente; con sesión activa el backend ignora este campo.
+
+**Reglas de negocio (siempre en el servidor):**
+
+- El precio **no** se acepta del front: `unit_price` sale de `price_override` o `base_price` y el total se calcula en el backend.
+- Stock disponible = `stock_limit` del día − lo ya vendido para esa fecha (los pedidos cancelados no consumen cupo). `stock_limit = 0` cuenta como agotado, igual que en `GET /menu/today`.
+- El menú debe estar **publicado para la fecha del slot**; las fechas pasadas se rechazan.
+- El cupo de la franja se toma con bloqueo de fila (`SELECT … FOR UPDATE`), así dos pedidos simultáneos no se llevan el último lugar.
+- Los campos del cliente se guardan como *snapshot* en `orders` (igual que `order_items.product_name`).
+
 **Respuesta OK (201 Created)**
 
 ```json
 {
   "order_public_id": "123e4567-e89b-12d3-a456-426614174000",
   "status": "PENDING",
-  "total": 450.0
+  "total": 450.0,
+  "pickup_time": "14:00:00",
+  "message": "¡Pedido confirmado!"
 }
 ```
 
-**Errores:** `400` `SLOT_FULL` / `INSUFFICIENT_STOCK` (Slot lleno o stock insuficiente), `401` `UNAUTHORIZED` (No autenticado).
+`pickup_time` y `message` son campos extra para la pantalla de confirmación; los tres obligatorios son `order_public_id`, `status` y `total`.
+
+**Errores:**
+
+| Status | Código | Cuándo |
+| --- | --- | --- |
+| `400` | `VALIDATION_ERROR` | Body inválido, `quantity < 1`, nota/nombre/teléfono fuera de límite |
+| `400` | `PRODUCT_NOT_FOUND` | Producto inexistente, inactivo o fuera del menú de esa fecha |
+| `400` | `DUPLICATE_PRODUCT` | El mismo `product_id` aparece dos veces en `items` |
+| `401` | `UNAUTHORIZED` | Sin sesión y sin `customer_email` |
+| `404` | `SLOT_NOT_FOUND` | `slot_id` inexistente |
+| `404` | `MENU_NOT_FOUND` | No hay menú publicado para la fecha del slot |
+| `409` | `SLOT_FULL` | Franja bloqueada o sin cupo (otro cliente se llevó el último lugar) |
+| `409` | `INSUFFICIENT_STOCK` | No alcanza el `stock_limit` del día (el stock cambió en el servidor) |
+| `422` | `INVALID_DATE` | Fecha de recolección pasada (regla de negocio) |
+
+> **Decisión aplicada (D4-Z2):** la asignación `400/409/422` sigue el criterio de la tabla **Reglas generales** (arriba): `400` = petición mal formada, `409` = conflicto con el estado del servidor, `422` = regla de negocio incumplida. El mismo criterio se aplicó en `OrderService`, en el mock (`tools/dev-server.mjs`) y en `docs/openapi.yaml`.
 
 ### 4.2 Mis pedidos
 

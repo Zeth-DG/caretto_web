@@ -27,6 +27,7 @@
  */
 
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +38,9 @@ const argPort = args.includes('--port') ? Number(args[args.indexOf('--port') + 1
 const PORT = Number(process.env.PORT || argPort || 5500);
 const DELAY = Number(process.env.MOCK_DELAY_MS || 0);
 const FORCE_FAIL = Number(process.env.MOCK_FAIL || 0);
+// MOCK_NO_MENU=1 simula "hoy no hay menú publicado": GET /menu/today
+// responde 404 MENU_NOT_FOUND, igual que el backend real.
+const NO_MENU = process.env.MOCK_NO_MENU === '1';
 const API_PROXY = (process.env.API_PROXY || '').replace(/\/+$/, '');
 
 const ADMIN_EMAIL = 'admin@caretto.com';
@@ -97,10 +101,21 @@ function json(res, status, body) {
 }
 
 function apiError(res, status, code, message, path) {
+    const phrases = {
+        400: 'Bad Request',
+        401: 'Unauthorized',
+        403: 'Forbidden',
+        404: 'Not Found',
+        409: 'Conflict',
+        422: 'Unprocessable Entity',
+        429: 'Too Many Requests',
+        500: 'Internal Server Error',
+        503: 'Service Unavailable',
+    };
     json(res, status, {
         timestamp: new Date().toISOString(),
         status,
-        error: status === 401 ? 'Unauthorized' : status === 429 ? 'Too Many Requests' : 'Error',
+        error: phrases[status] || 'Error',
         code,
         message,
         path: `/api/v1${path}`,
@@ -236,6 +251,9 @@ async function handleApi(req, res, pathname, searchParams) {
 
     // --- Menú público ---
     if (pathname === '/menu/today' && method === 'GET') {
+        if (NO_MENU) {
+            return apiError(res, 404, 'MENU_NOT_FOUND', 'No hay menú publicado para hoy.', pathname);
+        }
         return json(res, 200, buildMenu());
     }
 
@@ -244,6 +262,11 @@ async function handleApi(req, res, pathname, searchParams) {
         const date = searchParams.get('date');
         if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
             return apiError(res, 400, 'INVALID_DATE', 'La fecha es obligatoria (YYYY-MM-DD).', pathname);
+        }
+        // Misma regla que PickupSlotService: fecha bien formada pero pasada
+        // → 422 (el 400 de arriba es por formato, no por regla de negocio).
+        if (date < cdmxDate()) {
+            return apiError(res, 422, 'INVALID_DATE', 'La fecha no puede ser en el pasado.', pathname);
         }
         return json(res, 200, buildSlots(date));
     }
@@ -286,6 +309,78 @@ async function handleApi(req, res, pathname, searchParams) {
         const body = parseJson(await readBody(req));
         if (!body) return apiError(res, 400, 'VALIDATION_ERROR', 'El cuerpo no es JSON válido.', pathname);
         return json(res, 200, { slot_id: Number(pathname.split('/').pop()), ...body });
+    }
+
+    // --- Crear pedido (mismas reglas que OrderService del backend) ---
+    if (method === 'POST' && pathname === '/orders') {
+        const body = parseJson(await readBody(req));
+        if (!body) return apiError(res, 400, 'VALIDATION_ERROR', 'El cuerpo no es JSON válido.', pathname);
+
+        const limits = [
+            [body.customer_name, 120, 'customer_name'],
+            [body.customer_phone, 20, 'customer_phone'],
+            [body.customer_email, 255, 'customer_email'],
+            [body.note, 500, 'note'],
+        ];
+        for (const [value, max, field] of limits) {
+            if (typeof value === 'string' && value.length > max) {
+                return apiError(res, 400, 'VALIDATION_ERROR', `${field} supera los ${max} caracteres.`, pathname);
+            }
+        }
+
+        const email = typeof body.customer_email === 'string' ? body.customer_email.trim() : '';
+        if (!email) {
+            return apiError(res, 401, 'UNAUTHORIZED', 'Indica tu correo para identificar el pedido.', pathname);
+        }
+        if (!Number.isInteger(Number(body.slot_id))) {
+            return apiError(res, 400, 'VALIDATION_ERROR', 'El slot_id es obligatorio.', pathname);
+        }
+
+        const items = Array.isArray(body.items) ? body.items : [];
+        if (items.length === 0) {
+            return apiError(res, 400, 'VALIDATION_ERROR', 'El pedido debe tener al menos un producto.', pathname);
+        }
+
+        const slot = buildSlots(cdmxDate()).find((s) => s.slot_id === Number(body.slot_id));
+        if (!slot) {
+            return apiError(res, 404, 'SLOT_NOT_FOUND', 'El horario de recolección no existe.', pathname);
+        }
+        // 409 (no 400): conflicto con el estado del servidor — otro cliente
+        // se llevó el cupo. Misma tabla que OrderService (D4-Z2).
+        if (!slot.is_available || slot.spots_left <= 0) {
+            return apiError(res, 409, 'SLOT_FULL', 'Este horario ya no tiene cupo disponible.', pathname);
+        }
+
+        const seen = new Set();
+        let total = 0;
+        for (const item of items) {
+            const productId = Number(item?.product_id);
+            const quantity = Number(item?.quantity);
+
+            if (!Number.isInteger(quantity) || quantity < 1) {
+                return apiError(res, 400, 'VALIDATION_ERROR', 'La cantidad debe ser mayor a 0.', pathname);
+            }
+            if (seen.has(productId)) {
+                return apiError(res, 400, 'DUPLICATE_PRODUCT', 'Un mismo producto no puede repetirse en el pedido.', pathname);
+            }
+            seen.add(productId);
+
+            const product = PRODUCTS.find((p) => p.id === productId);
+            if (!product) {
+                return apiError(res, 400, 'PRODUCT_NOT_FOUND', 'Un producto del pedido no está en el menú de hoy.', pathname);
+            }
+            // El mock no persiste pedidos, así que el stock no se agota aquí:
+            // el cálculo real (stock_limit − vendido) vive en OrderService.
+            total += product.price * quantity;
+        }
+
+        return json(res, 201, {
+            order_public_id: randomUUID(),
+            status: 'PENDING',
+            total: Number(total.toFixed(2)),
+            pickup_time: slot.time,
+            message: '¡Pedido confirmado!',
+        });
     }
 
     return apiError(res, 404, 'NOT_FOUND', `El mock no implementa ${method} ${pathname}.`, pathname);
