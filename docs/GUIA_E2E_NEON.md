@@ -49,6 +49,20 @@ $HOY = (Get-Date).ToString("yyyy-MM-dd")
 $MANANA = (Get-Date).AddDays(1).ToString("yyyy-MM-dd")
 ```
 
+> **`$HOY` vive solo en esa sesión de PowerShell.** Si abres otra terminal
+> (o cierras y reabres), la variable es `$null` y `"date=$HOY"` viaja vacío:
+> el backend responde `400 INVALID_DATE — "Falta el parámetro requerido 'date'."`.
+> Ese error **no** dice nada sobre los slots, solo que la variable no está definida.
+>
+> Comprueba siempre antes de usarla:
+>
+> ```powershell
+> $HOY   # debe imprimir 2026-12-10, no una línea vacía
+> ```
+>
+> Si está vacía, repite las dos asignaciones de arriba. Alternativa sin
+> variables: escribe la fecha a mano (`?date=2026-12-10`).
+
 ### 1.3 Levantar el backend
 
 ```powershell
@@ -72,8 +86,27 @@ Déjalo corriendo en esa terminal. Todo lo demás va en **otra terminal**.
 
 ## 2. Secuencia mínima (la que hay que completar)
 
-Usa `curl.exe` (Windows ya lo trae). En PowerShell los strings de JSON van entre
-comillas simples para que no los interprete la shell.
+Usa `curl.exe` (Windows ya lo trae).
+
+> **⚠️ Nunca pases JSON con `-d $VAR` en PowerShell 5.1.** El binario serializa
+> los argumentos nativos en ANSI y escapa mal las comillas dobles: el body llega
+> corrupto y el backend responde
+> `400 VALIDATION_ERROR — "El cuerpo no es JSON válido."`.
+> Le pasa tanto a los bodies con acentos como a los **ASCII puros**.
+>
+> **Siempre** escribe el JSON en un archivo UTF-8 y mándalo con
+> `--data-binary "@archivo"`. Define esto una vez y úsalo en todo el §2:
+
+```powershell
+function Invoke-OrderPost([string]$Json) {
+  $f = Join-Path $env:TEMP "caretto-order.json"
+  # UTF-8 sin BOM: Set-Content -Encoding UTF8 en PS5.1 anade BOM y tambien molesta.
+  [System.IO.File]::WriteAllText($f, $Json, (New-Object System.Text.UTF8Encoding($false)))
+  curl.exe -s -i -X POST http://localhost:8080/api/v1/orders `
+    -H "Content-Type: application/json" `
+    --data-binary "@$f"
+}
+```
 
 ### 2.1 `GET /health` → 200
 
@@ -150,7 +183,7 @@ WHERE menu_date = (now() AT TIME ZONE 'America/Mexico_City')::date;
 ### 2.3 `GET /pickup-slots` → 200
 
 ```powershell
-curl.exe -s "http://localhost:8080/api/v1/pickup-slots?date=$HOY"
+curl.exe -s "http://localhost:8080/api/v1/pickup-slots?date=2026-12-10"
 ```
 
 **Esperado:**
@@ -196,26 +229,23 @@ curl.exe -s -i "http://localhost:8080/api/v1/pickup-slots"
 
 ### 2.4 `POST /orders` → 201 (caso feliz)
 
-Cambia `SLOT_ID` y `PRODUCT_ID` por los de los pasos anteriores:
+Cambia `slot_id` y `product_id` por los de los pasos anteriores. El body va por
+el helper del preámbulo del §2 (nunca con `-d`):
 
 ```powershell
-$BODY = @'
+Invoke-OrderPost @'
 {
-  "slot_id": SLOT_ID,
+  "slot_id": 5,
   "customer_name": "Mariana López",
   "customer_phone": "5512345678",
   "customer_email": "mariana@ejemplo.com",
   "note": "Sin azúcar extra",
-  "items": [ { "product_id": PRODUCT_ID, "quantity": 2 } ]
+  "items": [ { "product_id": 1, "quantity": 2 } ]
 }
 '@
-
-curl.exe -s -i -X POST http://localhost:8080/api/v1/orders `
-  -H "Content-Type: application/json" `
-  -d $BODY
 ```
 
-> Antes de pegar, reemplaza `SLOT_ID` y `PRODUCT_ID` con los números reales.
+> Antes de pegar, reemplaza `slot_id` y `product_id` con los números reales.
 
 **Esperado:**
 
@@ -319,11 +349,10 @@ Ejecuta cada caso y anota **status + `code`**. Deben coincidir exactamente con l
 Plantilla base (cambia lo que necesites):
 
 ```powershell
-$ERR = @'
+Invoke-OrderPost @'
 { "slot_id": SLOT_ID, "customer_email": "prueba@ejemplo.com",
   "items": [ { "product_id": PRODUCT_ID, "quantity": 1 } ] }
 '@
-curl.exe -s -i -X POST http://localhost:8080/api/v1/orders -H "Content-Type: application/json" -d $ERR
 ```
 
 **Toda respuesta de error** debe tener este shape (sin stacktrace):
@@ -390,7 +419,10 @@ WHERE slot_date = (now() AT TIME ZONE 'America/Mexico_City')::date - 1
 Como está en `permitAll`, comprueba que **no** pide token:
 
 ```powershell
-curl.exe -s -i -X POST http://localhost:8080/api/v1/orders -H "Content-Type: application/json" -d $ERR
+Invoke-OrderPost @'
+{ "slot_id": 5, "customer_email": "prueba@ejemplo.com",
+  "items": [ { "product_id": 1, "quantity": 1 } ] }
+'@
 ```
 
 **Esperado:** llega a las validaciones de negocio (400/404/409/422…), **nunca** `401`.
@@ -452,7 +484,7 @@ Fecha: ____   Rama: moscas   Commit: ________
 [ ] 2.3.2 fecha mal formada     -> 400 INVALID_DATE
 [ ] 2.4  POST /orders           -> 201, total correcto
 [ ] 2.4  total en BD == total de la respuesta
-[ ] 2.4  current_orders y sold_qty incrementaron
+[ ] 2.4  current_orders subio en 1 y stock_available bajo en 2
 [ ] 2.5  matriz de 10 errores   -> status + code correctos
 [ ] 2.6  POST /orders sin token -> no devuelve 401
 [ ] 2.6  /admin/orders sin rol  -> 401 JSON
