@@ -14,7 +14,7 @@
    8.  Botones
    9.  Formularios
    10. Estructura general (paneles, section-head)
-   11. Inicio (hero, nosotros, info-strip)
+   11. Inicio (hero, nosotros, tarjetas de info)
    12. Productos
    13. Carrito
    14. Wizard de pedido personalizado — ARCHIVADO
@@ -270,7 +270,7 @@ hr {
   backdrop-filter: blur(12px);
 }
 
-.site-header .navbar { padding-top: .6rem; padding-bottom: .6rem; }
+.site-header .navbar { padding-top: 1rem; padding-bottom: 1rem; min-height: 130px; }
 
 /* Marca (solo logo, sin texto) */
 .brand {
@@ -288,8 +288,23 @@ hr {
   width: auto;
 }
 
+/* Logo grande: la especificidad de .site-header gana a las restricciones
+   de .navbar-brand de Bootstrap, sin necesidad de !important. */
+.site-header .navbar-brand.brand {
+  padding: 0;
+  margin-right: 2rem;
+}
+
+.site-header .navbar-brand .brand-logo {
+  height: 100px;
+  width: auto;
+  max-height: none;
+  object-fit: contain;
+}
+
 @media (max-width: 575.98px) {
   .brand-logo { height: 46px; }
+  .site-header .navbar-brand .brand-logo { height: 64px; }
 }
 
 /* Navegación */
@@ -682,39 +697,24 @@ hr {
   color: #7A5327;
 }
 
-/* Info strip (horario / ubicación / contacto) */
-.info-strip {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+/* Tarjetas de información (horario / ubicación / contacto).
+   Cada una va dentro de un .col-md-4 de Bootstrap: en móvil se apilan en
+   1 columna por las propias columnas (sm/md), sin media query propia. */
+.info-card {
+  height: 100%;
+  padding: 1.5rem;
   border: 1px solid var(--cream-border);
   border-radius: var(--radius);
   background: var(--panel);
   box-shadow: var(--shadow);
-  overflow: hidden;
 }
 
-.info-strip > div {
-  padding: 1rem 1.15rem;
-  border-right: 1px solid var(--cream-border);
-}
-
-.info-strip > div:last-child { border-right: 0; }
-
-.info-strip p {
+.info-card p {
   font-size: .9rem;
   margin-bottom: 0;
 }
 
-.info-strip a { font-weight: 600; }
-
-@media (max-width: 767.98px) {
-  .info-strip { grid-template-columns: 1fr; }
-  .info-strip > div {
-    border-right: 0;
-    border-bottom: 1px solid var(--cream-border);
-  }
-  .info-strip > div:last-child { border-bottom: 0; }
-}
+.info-card a { font-weight: 600; }
 
 /* =========================================================
    12. Productos
@@ -1235,25 +1235,33 @@ hr {
   border-top: 4px solid var(--crust);
   margin-top: clamp(3rem, 5vw, 6rem);
   padding: 2.5rem 0 1.5rem;
-  background: var(--chocolate);
+  background: var(--blue-deep);
   color: var(--cream);
   font-size: .86rem;
 }
 
-.footer-logo {
-  display: inline-block;
-  height: 62px;
-  width: auto;
-  padding: .45rem .6rem;
-  border-radius: 12px;
-  background: var(--cream);
+/* Textos del pie en crema sobre el azul. */
+.site-footer p,
+.site-footer span,
+.site-footer a:not(.btn) {
+  color: var(--cream);
 }
 
-.site-footer .text-muted { color: rgba(250, 246, 240, .7) !important; }
+/* Títulos (Horario / Ubicación / Contacto) en dorado-corteza. */
+.site-footer .eyebrow { color: var(--crust); }
+
+.footer-logo {
+  display: inline-block;
+  height: 65px;
+  width: auto;
+  /* Sin fondo ni padding: el logo flota directamente sobre el azul. */
+}
+
+/* Hereda el tono atenuado también a los <span> hijos (fila de copyright). */
+.site-footer .text-muted,
+.site-footer .text-muted * { color: rgba(250, 246, 240, .7) !important; }
 
 .site-footer hr { border-color: rgba(250, 246, 240, .16); }
-
-.site-footer .eyebrow { color: var(--crust); }
 
 .footer-link {
   color: var(--cream);
@@ -1263,7 +1271,8 @@ hr {
   text-underline-offset: 3px;
 }
 
-.footer-link:hover { color: var(--crust); }
+/* Specificidad >= .site-footer a:not(.btn) para que el hover siga ganando. */
+.site-footer .footer-link:hover { color: var(--crust); }
 /* =========================================================
    12. Estados de datos (js/ui/components.js)
    Skeleton de carga, error con reintento y estado vac�o.
