@@ -309,32 +309,44 @@
   <footer class="site-footer">
     <div class="container">
       <div class="row g-4 align-items-start">
+
+        <!-- Columna 1: marca -->
         <div class="col-md-5">
-          <img class="footer-logo" src="assets/caretto-logo.png" alt="Caretto">
-          <p class="small text-muted mt-3 mb-0">Repostería artesanal hecha en lotes pequeños, con recetas de casa y materia prima de temporada.</p>
+          <p class="footer-brand mb-0">Caretto</p>
+          <p class="footer-brand-sub mb-3">Atelier de Pain</p>
+          <p class="small mb-0">Postres de vitrina y pasteles personalizados hechos con dedicación en Toluca.</p>
         </div>
-        <div class="col-6 col-md-3">
-          <span class="eyebrow d-block mb-2">Horario</span>
-          <p class="small mb-1">Martes – Sábado · 12:00 – 20:00</p>
-          <span class="eyebrow d-block mb-2 mt-3">Ubicación</span>
-          <p class="small mb-0"><a class="footer-link" href="https://maps.app.goo.gl/tUxPW9YigUz8XiKU8" target="_blank" rel="noopener">Ver mapa</a></p>
-        </div>
-        <div class="col-6 col-md-4">
-          <span class="eyebrow d-block mb-2">Contacto</span>
-          <p class="small mb-2"><a class="footer-link" href="https://www.instagram.com/caretto.atelier" target="_blank" rel="noopener">@caretto.atelier</a></p>
-          <p class="small mb-3">
-            <a class="btn btn-caretto btn-sm"
-               href="mailto:contacto@caretto.com?subject=Cotizaci%C3%B3n%20de%20pedido%20personalizado&body=Hola%2C%20me%20gustar%C3%ADa%20cotizar%20un%20pedido...">
-              Cotizar pedido personalizado
-            </a>
+
+        <!-- Columna 2: Visítanos -->
+        <div class="col-md-3">
+          <span class="eyebrow d-block mb-3">VISÍTANOS</span>
+          <p class="small mb-2">
+            <a class="footer-link" href="https://maps.app.goo.gl/tUxPW9YigUz8XiKU8" target="_blank" rel="noopener">Sostenes Rocha 118, Sta María de las Rosas, 50140 Toluca de Lerdo, Méx.</a>
           </p>
-          <a class="footer-link" href="#login">Acceso tienda →</a>
+          <p class="small mb-2">Martes – Sábado · 12:00 – 20:00</p>
+          <p class="small mb-0">
+            <a class="footer-link" href="https://www.instagram.com/caretto.atelier" target="_blank" rel="noopener">@caretto.atelier</a>
+          </p>
         </div>
+
+        <!-- Columna 3: Pedidos y encargos -->
+        <div class="col-md-4">
+          <span class="eyebrow d-block mb-3">PEDIDOS Y ENCARGOS</span>
+          <p class="small mb-3">¿Buscas un pastel personalizado para un evento? Solicita tu cotización con al menos 8 días de anticipación.</p>
+          <button type="button" class="btn btn-caretto btn-sm"
+                  data-bs-toggle="modal" data-bs-target="#modalCotizacion">
+            Cotizar pedido personalizado
+          </button>
+        </div>
+
       </div>
       <hr>
-      <div class="d-flex justify-content-between small text-muted flex-wrap gap-2">
-        <span>© 2026 Caretto</span>
-        <span>Repostería artesanal</span>
+      <div class="d-flex justify-content-between small flex-wrap gap-2">
+        <span class="text-muted">© 2026 Caretto · Toluca de Lerdo, Méx.</span>
+        <span class="d-flex align-items-center gap-3 flex-wrap">
+          <span class="text-muted">Elaborado artesanalmente en Toluca</span>
+          <a class="footer-link" href="#login">Acceso tienda →</a>
+        </span>
       </div>
     </div>
   </footer>
@@ -345,6 +357,71 @@
       <span><strong data-cart-count>0</strong> art. · <strong id="cartBarTotal">$0.00 MXN</strong></span>
     </div>
     <button type="button" class="btn btn-caretto btn-sm" id="cartBarBtn">Ver carrito</button>
+  </div>
+
+  <!-- ============ Cotización de pedido personalizado (Formspree) ============ -->
+  <div class="modal fade" id="modalCotizacion" tabindex="-1"
+       aria-labelledby="modalCotizacionLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title h5 mb-0" id="modalCotizacionLabel">Cotizar pedido personalizado</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+
+        <!--
+          Sustituye TU_ID_AQUI por el ID del formulario de Formspree.
+          El action queda como respaldo por si el JS no carga: el envío
+          lo intercepta initCotizacion() en js/app.js.
+        -->
+        <form id="formCotizacion" action="https://formspree.io/f/TU_ID_AQUI" method="POST">
+          <div class="modal-body">
+            <p class="small text-muted mb-3">
+              Cuéntanos qué necesitas y te contactamos con la propuesta.
+              Recuerda solicitarla con al menos 8 días de anticipación.
+            </p>
+
+            <div class="mb-3">
+              <label class="form-label" for="cotNombre">Nombre *</label>
+              <input class="form-control" id="cotNombre" name="nombre"
+                     type="text" required autocomplete="name">
+            </div>
+
+            <div class="mb-3">
+              <label class="form-label" for="cotCorreo">Correo *</label>
+              <input class="form-control" id="cotCorreo" name="correo"
+                     type="email" required autocomplete="email">
+            </div>
+
+            <div class="mb-3">
+              <label class="form-label" for="cotTelefono">Teléfono *</label>
+              <input class="form-control" id="cotTelefono" name="telefono"
+                     type="tel" required autocomplete="tel" inputmode="tel">
+            </div>
+
+            <div class="mb-3">
+              <label class="form-label" for="cotFecha">Fecha del evento *</label>
+              <input class="form-control" id="cotFecha" name="fecha_evento"
+                     type="date" required>
+            </div>
+
+            <div class="mb-0">
+              <label class="form-label" for="cotDetalles">Detalles del pedido *</label>
+              <textarea class="form-control" id="cotDetalles" name="detalles" rows="4"
+                        required
+                        placeholder="Tipo de pastel, número de porciones, sabor, colores, mensaje en el pastel…"></textarea>
+            </div>
+
+            <p class="form-text mb-0 mt-2" id="cotFeedback" role="status" aria-live="polite"></p>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+            <button type="submit" class="btn btn-caretto" id="cotSubmit">Enviar solicitud</button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 
   <script src="vendor/bootstrap/bootstrap.bundle.min.js"></script>

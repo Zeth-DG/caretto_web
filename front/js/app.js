@@ -1716,6 +1716,80 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     window.addEventListener('hashchange', showRoute);
   }
 
+  /* ===================== Cotización (Formspree) ===================== */
+
+  /**
+   * Modal del footer: envía el formulario a Formspree sin recargar la
+   * página. Si Formspree no está configurado (TU_ID_AQUI) o la red
+   * falla, se muestra el mensaje de error en rojo.
+   */
+  function initCotizacion() {
+    const form = document.getElementById('formCotizacion');
+    if (!form) return;
+
+    const btn = document.getElementById('cotSubmit');
+    const feedback = document.getElementById('cotFeedback');
+    const modalEl = document.getElementById('modalCotizacion');
+    const labelOriginal = btn.textContent;
+    let cierreProgramado = null;
+
+    const setFeedback = (mensaje, clase) => {
+      feedback.textContent = mensaje;
+      feedback.classList.remove('text-success', 'text-danger');
+      if (clase) feedback.classList.add(clase);
+    };
+
+    const cerrarModal = () => {
+      const modal = (typeof bootstrap !== 'undefined' && bootstrap.Modal)
+        ? bootstrap.Modal.getOrCreateInstance(modalEl)
+        : null;
+      if (modal) modal.hide();
+      setFeedback('', null);
+    };
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+
+      if (cierreProgramado) {
+        clearTimeout(cierreProgramado);
+        cierreProgramado = null;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Enviando…';
+      setFeedback('', null);
+
+      try {
+        const respuesta = await fetch(form.action, {
+          method: 'POST',
+          body: new FormData(form),
+          headers: { Accept: 'application/json' },
+        });
+
+        if (!respuesta.ok) throw new Error(`HTTP ${respuesta.status}`);
+
+        setFeedback('¡Gracias! Recibimos tu solicitud y te contactamos pronto.', 'text-success');
+        form.reset();
+        cierreProgramado = setTimeout(cerrarModal, 3000);
+      } catch (error) {
+        console.error('Formspree:', error);
+        setFeedback('No pudimos enviar tu solicitud. Escríbenos a contacto@caretto.com.', 'text-danger');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = labelOriginal;
+      }
+    });
+
+    // Si el visitante cierra el modal a mano, no se cierra solo después.
+    modalEl.addEventListener('hidden.bs.modal', () => {
+      if (cierreProgramado) {
+        clearTimeout(cierreProgramado);
+        cierreProgramado = null;
+      }
+    });
+  }
+
   /* ===================== Arranque ===================== */
 
   function init() {
@@ -1730,6 +1804,7 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     setSubStep(1);
     syncCustomDelivery();
     initContact();
+    initCotizacion();
     bindEvents();
     showRoute();
     // Datos reales de la API (D3-L1): menú de hoy y franjas de recogida.

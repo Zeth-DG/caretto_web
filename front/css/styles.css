@@ -1247,9 +1247,32 @@ hr {
   color: var(--cream);
 }
 
-/* Títulos (Horario / Ubicación / Contacto) en dorado-corteza. */
+/* Títulos de columna (VISÍTANOS, PEDIDOS Y ENCARGOS) en dorado-corteza.
+   .eyebrow ya trae text-transform: uppercase y letter-spacing. */
 .site-footer .eyebrow { color: var(--crust); }
 
+/* Marca escrita en texto: el PNG es azul sobre transparente y no se
+   distingue del fondo azul marino del footer. */
+.footer-brand {
+  margin-bottom: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.9rem, 4vw, 2.4rem);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--cream);
+}
+
+.footer-brand-sub {
+  margin-top: .3rem;
+  margin-bottom: 0;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 1.05rem;
+  /* "café" de la paleta: --crust. --chocolate no se vería sobre el azul. */
+  color: var(--crust);
+}
+
+/* Reserva el espacio si se decide volver a usar la imagen. */
 .footer-logo {
   display: inline-block;
   height: 65px;
@@ -1257,9 +1280,11 @@ hr {
   /* Sin fondo ni padding: el logo flota directamente sobre el azul. */
 }
 
-/* Hereda el tono atenuado también a los <span> hijos (fila de copyright). */
+/* Hereda el tono atenuado también a los <span> hijos (fila de copyright).
+   :not(.footer-link) deja fuera a los enlaces para que conserven su color
+   y su hover en --crust. */
 .site-footer .text-muted,
-.site-footer .text-muted * { color: rgba(250, 246, 240, .7) !important; }
+.site-footer .text-muted *:not(.footer-link) { color: rgba(250, 246, 240, .7) !important; }
 
 .site-footer hr { border-color: rgba(250, 246, 240, .16); }
 
