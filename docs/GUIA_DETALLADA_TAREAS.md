@@ -12,23 +12,28 @@
 
 | Tarea | Qué quedó |
 |---|---|
-| **E1-02** *(parcial)* | `ApiException`, `ErrorResponse`, `GlobalExceptionHandler` + `401` JSON de `SecurityConfig`. **Falta `GET /health` (Vanya)** |
+| **E1-02** | `ApiException`, `ErrorResponse`, `GlobalExceptionHandler` + `401` JSON de `SecurityConfig` + **`GET /api/v1/health`** (`HealthController`) |
 | **E1-07 / E1-08** | Migraciones `V1`–`V6`, entidades y repos de todos los dominios P0 (incluye `auth_otp_codes`) |
 | **E3-01 / E3-02** | `GET /menu/today` y `GET /pickup-slots` alineados al contrato (`snake_case`, `price` MXN, `stock_available`) |
 | **E3-05 / E4-01 / E4-03** | `OrderService` transaccional (lock de slot, menú de la fecha, stock real) y tabla de errores **400 / 409 / 422 / 404** |
-| **E4-02** | Total siempre server-side (`price_override` → `base_price`); el body ni siquiera acepta precios |
+| **E4-02 / E7-03** | Total siempre server-side (`price_override` → `base_price`); el body ni siquiera acepta precios, y **`PriceServerSideTest`** lo fija |
 | **E4-04** | Checkout del front integrado: payload `{slot_id, customer_name, customer_email, items}`, estados de UI y mapa de errores por `code` |
 | **E5-01** *(front)* | `views/loginAdmin.js` conectado a `/auth/admin/login`, con spinner y manejo de `401` |
 | **E6-02 / E6-04** | Home con datos reales y estados `IDLE / LOADING / SUCCESS / EMPTY / ERROR` (skeleton, error con reintento, vacío) |
-| **Tests** | **25 verdes** en `menu`, `orders`, `slots` |
+| **E7-04** | Validaciones cubiertas: `quantity < 1`, items vacío, fecha mal formada/ausente, más las que ya estaban |
+| **Tests** | **43 verdes** en `menu`, `orders`, `slots`, `common` |
+| **E2E** | Guía lista en **`docs/GUIA_E2E_NEON.md`** (pendiente de ejecutar con credenciales) |
 
 ### Pendiente (bloquea otras tareas)
 
 - **E2-01 … E2-07 (Vanya):** no existe **ningún controlador** `auth` ni `admin` en el backend. Sin OTP no se puede cerrar E4-04 ni E5-01.
-- **E1-02 `GET /health` (Vanya):** lo necesita E6-05 (cold start).
 - **E3-03 / E3-04 / E5-04:** sin controladores `admin/**` todavía.
-- **E2E real contra Neon:** requiere `DB_URL` / `DB_USERNAME` / `DB_PASSWORD`; hoy todo se verificó contra el mock.
-- **E7-03 / E7-04:** faltan tests (precio manipulado, `quantity < 1`, pedido vacío).
+- **E2E real contra Neon:** la guía está lista (`docs/GUIA_E2E_NEON.md`), pero **falta ejecutarla** con `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` — la corre quien tenga las credenciales.
+- **E6-05:** con `GET /health` ya desbloqueado, falta conectar el reintento de cold start en el front.
+
+### Fuera de esta fase
+
+- **`front/js/views/home.js`:** archivo en `front/archive/` — estaba sin cargar y su `window.reintentarMenu` chocaba con el de `app.js`.
 
 ### Decisiones aplicadas en esta fase
 
@@ -68,10 +73,11 @@
 - **Criterio de aceptación:** proyecto arranca sin errores.
 - **Verificación:** `./gradlew bootRun`.
 
-### E1-02 Health endpoint y formato de errores - PARCIAL
-- **Owner:** Vanya | **Día:** 1
+### E1-02 Health endpoint y formato de errores - HECHO
+- **Owner:** Zeth (health) / equipo | **Día:** 1
 - **Objetivo:** endpoint de salud para local/deploy y errores consistentes.
-- **Estado:** los **errores ya están** — `ApiException`, `ErrorResponse`, `GlobalExceptionHandler` y el `401` JSON de `SecurityConfig`, cubriendo 400/401/403/404/409/422/429/500 según la tabla de `docs/api-design.md`. **Pendiente de Vanya:** `GET /api/v1/health`.
+- **Estado:** **HECHO.** `GET /api/v1/health` (`common/HealthController.java`) responde `200 {"status":"ok"}` con el shape del schema `Health` de `docs/openapi.yaml`, y `SecurityConfig` ya lo tenía en `permitAll`. Los errores ya estaban: `ApiException`, `ErrorResponse`, `GlobalExceptionHandler` y el `401` JSON de `SecurityConfig`, cubriendo 400/401/403/404/409/422/429/500 según la tabla de `docs/api-design.md`. Fijado por `HealthControllerTest` y `GlobalExceptionHandlerTest`.
+- **Nota:** tomado por Zeth para desbloquear **E6-05**; el resto del épico E2 (auth) sigue siendo de Vanya.
 - **Pasos:**
   1. Crear `GET /api/v1/health` que retorne `{ "status": "ok" }`.
   2. Crear `ApiException`, `ErrorResponse`, `GlobalExceptionHandler` (`@ControllerAdvice`).
@@ -468,6 +474,7 @@
   3. Reintentar con backoff (ej. 2s, 4s, 8s, máx N intentos).
   4. Mostrar botón “Reintentar”.
 - **Criterio:** usuario no ve pantalla rota sin explicación.
+- **Estado:** **desbloqueado** — `GET /api/v1/health` ya existe (`common/HealthController.java`) y está en `permitAll`. **Falta el front** (pasos 1–4).
 
 ### E6-06 Pulido visual final
 - **Owner:** Lau | **Día:** 7
@@ -490,15 +497,19 @@
 - **Owner:** Vanya/Zeth
 - **Casos:** solicita código; verifica correcto; expirado; intentos excedidos; código reutilizado.
 
-### E7-03 Test total server-side - PENDIENTE
+### E7-03 Test total server-side - HECHO
 - **Owner:** Zeth
 - **Casos:** payload con precio alterado no cambia total; total coincide con BD.
-- **Estado:** el comportamiento ya está (el body de `CreateOrderRequest` **no acepta campos de precio**, y `OrderService` recalcula el total), pero **no hay test que lo fije**. Falta escribirlo.
+- **Estado:** HECHO — `orders/PriceServerSideTest.java` (6 tests). Fija tres garantías: (1) `CreateOrderRequest` **no tiene campos de precio** (ni en los componentes del record ni en el JSON serializado), (2) el total sale de `price_override` → `base_price` de la BD — con un `"price": 1, "total": 9999` en el body el total sigue siendo el correcto — y (3) `response.total()` es idéntico al `orders.total` guardado, con `status=PENDING` y `pickup_time` del slot.
 
-### E7-04 Tests validaciones - PARCIAL
+### E7-04 Tests validaciones - HECHO
 - **Owner:** Zeth
 - **Casos:** qty 0/-1/decimal grande, pedido vacío, slot bloqueado, fecha inválida.
-- **Estado (25 tests verdes):** cubiertos **slot bloqueado / sin cupo**, **fecha pasada**, **stock insuficiente**, **menú no publicado**, **producto fuera del menú**, **producto repetido** y **fecha mal formada**. **Faltan:** `quantity < 1`, pedido sin items y fecha con formato inválido (hoy solo están en las anotaciones `@Min` / `@NotEmpty` de `CreateOrderRequest`).
+- **Estado (43 tests verdes):** todos los casos cubiertos.
+  - **Slot bloqueado / sin cupo, fecha pasada, stock insuficiente, menú no publicado, producto fuera del menú, producto repetido, fecha mal formada** → `OrderServiceTest` (7) y `PickupSlotServiceTest` (7).
+  - **`quantity` 0 / -1, pedido sin items, item sin producto ni cantidad, sin `slot_id`, nota de 501 caracteres** → `CreateOrderRequestTest` (8), con Bean Validation real (`Validation.buildDefaultValidatorFactory()`), incluido un caso de control que **sí** pasa sin violaciones.
+  - **Fecha ausente y fecha con formato inválido** → `GlobalExceptionHandlerTest` (4): `400 INVALID_DATE` para ambas, más `400 VALIDATION_ERROR` cuando el parámetro que falla no es `date`, y verificación de que la respuesta es el JSON del contrato **sin stacktrace**.
+- **Nota:** el caso "decimal grande" queda cubierto por `@Min(1)` sobre `Integer` — un decimal ni siquiera deserializa (`400 VALIDATION_ERROR` por `HttpMessageNotReadableException`, cubierto en `GlobalExceptionHandler.handleUnreadable`).
 
 ### E7-05 Integración flujos críticos
 - **Owner:** Zeth
@@ -570,6 +581,7 @@
 - [x] Pedido pickup creado con total correcto. *(contra el mock; falta E2E con credenciales de Neon)*
 - [ ] OTP cliente funcional (híbrido). *(Vanya: E2-03 / E2-04)*
 - [ ] Admin protegido y operativo. *(sin controladores `admin/**` todavía: E3-03, E3-04, E5-04)*
-- [ ] Tests críticos verdes. *(25 en menú/pedidos/franjas; faltan E7-03 y los casos restantes de E7-04)*
+- [x] Tests críticos verdes. *(**43** en menú/pedidos/franjas/common: E7-03 y E7-04 cerrados)*
 - [ ] Mobile/accesibilidad básica revisada. *(E6-01 / E6-07)*
 - [ ] Demo local/deploy lista. *(E8-01 … E8-05)*
+- [ ] E2E real contra Neon ejecutado. *(guía lista en `docs/GUIA_E2E_NEON.md`; falta correrla con credenciales)*

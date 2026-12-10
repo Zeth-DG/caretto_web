@@ -1,3 +1,18 @@
+// ══════════════════════════════════════════════════════════════════════
+// ARCHIVADO — NO SE CARGA
+// ══════════════════════════════════════════════════════════════════════
+// Por qué está aquí:
+//   * index.html solo carga js/app.js y js/views/loginAdmin.js; nadie
+//     importa este archivo.
+//   * Definía window.reintentarMenu, que CHOCABA con el que define app.js
+//     (línea ~290). Si algún día se cargara a la vez, uno pisaría al otro.
+//   * La carga real del menú vive en loadMenu() de js/app.js, con los
+//     estados IDLE/LOADING/SUCCESS/EMPTY/ERROR.
+//
+// Se conserva como referencia de cómo se usaban UIState + renderLoading/
+// renderError/renderEmpty. Si se decide reutilizarlo, hay que renombrar
+// window.reintentarMenu y cablearlo en index.html.
+// ══════════════════════════════════════════════════════════════════════
 // js/views/home.js
 import { api } from '../api/client.js';
 import { UIState } from '../ui/states.js';
