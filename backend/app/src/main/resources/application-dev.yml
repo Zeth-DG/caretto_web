@@ -21,6 +21,7 @@ spring:
     url: "${FLYWAY_URL:${DB_URL}}"
     user: "${FLYWAY_USER:${DB_USERNAME}}"
     password: "${FLYWAY_PASSWORD:${DB_PASSWORD}}"
+    clean-disabled: true        
 
   jpa:
     hibernate:
@@ -36,6 +37,3 @@ spring:
 logging:
   level:
     org.springframework.jdbc.core: DEBUG
-
-  flyway:
-    clean-disabled: false
