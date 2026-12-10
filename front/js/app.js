@@ -147,6 +147,12 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     el.classList.remove('d-none');
     el.classList.add('d-block');
   }
+  
+  function setFieldInvalid(el, invalid) {
+    if (!el) return;
+    el.classList.toggle('is-invalid', invalid);
+    el.setAttribute('aria-invalid', String(invalid));
+  }
 
   function hideFeedback(el) {
     if (!el) return;
@@ -543,11 +549,15 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     const el = $('#pickupTime');
     const opt = el.selectedOptions[0];
     // Una opción deshabilitada es un slot lleno o bloqueado.
-    if (!el.value || !opt || opt.disabled) { el.classList.add('is-invalid'); valid = false; }
+    const slotInvalid = !el.value || !opt || opt.disabled;
+    const nameInvalid = !name;
+    const emailInvalid = !validEmail(email);
 
-    if (!name) { nameEl.classList.add('is-invalid'); valid = false; }
-    if (!validEmail(email)) { emailEl.classList.add('is-invalid'); valid = false; }
-    if (!valid) return;
+    setFieldInvalid(el, slotInvalid);
+    setFieldInvalid(nameEl, nameInvalid);
+    setFieldInvalid(emailEl, emailInvalid);
+
+    if (slotInvalid || nameInvalid || emailInvalid) return;
 
     hideCheckoutError();
 
@@ -622,7 +632,10 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
   // se conservan para el siguiente pedido.
   function resetContactFields() {
     const name = $('#orderName');
-    if (name) { name.value = ''; name.classList.remove('is-invalid'); }
+    if (name) {
+      name.value = '';
+      setFieldInvalid(name, false);
+    }
   }
 
   /* ===================== Contacto y OTP ===================== */
@@ -662,17 +675,36 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
   }
 
   function initContact() {
+    const pickupEl = $('#pickupTime');
+    const nameEl = $('#orderName');
     const emailEl = $('#orderEmail');
-    if (!emailEl) return;
+    const codeEl = $('#otpCode');
 
-    const saved = customerEmail();
-    if (saved) emailEl.value = saved;
-    syncOtpVisibility();
+    pickupEl?.addEventListener('change', () => {
+      setFieldInvalid(pickupEl, false);
+      hideCheckoutError();
+    });
 
-    emailEl.addEventListener('input', () => {
-      // El código OTP corresponde a un correo concreto: al cambiarlo se resetea.
-      resetOtpUi();
+    nameEl?.addEventListener('input', () => {
+      setFieldInvalid(nameEl, false);
+      hideCheckoutError();
+    });
+
+    if (emailEl) {
+      const saved = customerEmail();
+      if (saved) emailEl.value = saved;
       syncOtpVisibility();
+
+      emailEl.addEventListener('input', () => {
+        setFieldInvalid(emailEl, false);
+        hideCheckoutError();
+        resetOtpUi();
+        syncOtpVisibility();
+      });
+    }
+
+    codeEl?.addEventListener('input', () => {
+      setFieldInvalid(codeEl, false);
     });
 
     const requestCodeBtn = $('#requestCodeBtn');
@@ -685,7 +717,9 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
   async function requestCode() {
     const emailEl = $('#orderEmail');
     const email = (emailEl.value || '').trim();
-    if (!validEmail(email)) { emailEl.classList.add('is-invalid'); return; }
+    const emailInvalid = !validEmail(email);
+    setFieldInvalid(emailEl, emailInvalid);
+    if (emailInvalid) return;
 
     const btn = $('#requestCodeBtn');
     const status = $('#otpStatus');
@@ -711,7 +745,9 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     const email = ($('#orderEmail').value || '').trim();
     const codeEl = $('#otpCode');
     const code = (codeEl.value || '').trim();
-    if (!code) { codeEl.classList.add('is-invalid'); return; }
+    const codeInvalid = !code;
+    setFieldInvalid(codeEl, codeInvalid);
+    if (codeInvalid) return;
 
     const btn = $('#verifyCodeBtn');
     const status = $('#otpStatus');

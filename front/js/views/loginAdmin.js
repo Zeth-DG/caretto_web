@@ -26,6 +26,12 @@ function hideError() {
     error.classList.remove('d-block');
 }
 
+function setFieldInvalid(input, invalid) {
+    if (!input) return;
+    input.classList.toggle('is-invalid', invalid);
+    input.setAttribute('aria-invalid', String(invalid));
+}
+
 function setLoading(on) {
     btn.disabled = on;
     btn.textContent = on ? 'Entrando…' : 'Entrar';
@@ -40,19 +46,32 @@ function messageFor(err) {
     return MESSAGES[err.code] || 'No se pudo iniciar sesión.';
 }
 
-form.addEventListener('submit', async (event) => {
+email?.addEventListener('input', () => {
+    setFieldInvalid(email, false);
+    hideError();
+});
+
+pass?.addEventListener('input', () => {
+    setFieldInvalid(pass, false);
+    hideError();
+});
+
+form?.addEventListener('submit', async (event) => {
     event.preventDefault();
     hideError();
 
     const mail = email.value.trim();
     const password = pass.value;
+    const isMailValid = Boolean(mail) && email.checkValidity();
 
-    if (!mail || !password) {
-        showError('Escribe tu correo y contraseña.');
-        email.classList.toggle('is-invalid', !mail);
-        pass.classList.toggle('is-invalid', !password);
+    if (!isMailValid || !password) {
+        showError(!mail || !password ? 'Escribe tu correo y contraseña.' : 'Escribe un correo electrónico válido.');
+        setFieldInvalid(email, !isMailValid);
+        setFieldInvalid(pass, !password);
         return;
     }
+    setFieldInvalid(email, false);
+    setFieldInvalid(pass, false);
 
     setLoading(true);
     try {

@@ -177,22 +177,22 @@
 
                 <div class="mt-3" id="pickupWrap">
                   <label for="pickupTime" class="form-label">Hora de recogida *</label>
-                  <select id="pickupTime" class="form-select"></select>
+                  <select id="pickupTime" class="form-select" required aria-invalid="false" aria-describedby="pickupHelp pickupError"></select>
                   <div class="form-text" id="pickupHelp">Horario de tienda: 12:00 – 20:00.</div>
-                  <div class="invalid-feedback">Elige una hora disponible.</div>
+                  <div class="invalid-feedback" id="pickupError">Elige una hora disponible.</div>
                 </div>
 
                 <div class="mt-3">
                   <label for="orderName" class="form-label">Nombre para el pedido <span class="text-muted">(obligatorio)</span></label>
-                  <input id="orderName" class="form-control" type="text" placeholder="Nombre" autocomplete="name">
-                  <div class="invalid-feedback">Escribe tu nombre.</div>
+                  <input id="orderName" class="form-control" type="text" placeholder="Nombre" autocomplete="name" required aria-invalid="false" aria-describedby="orderNameError">
+                  <div class="invalid-feedback" id="orderNameError">Escribe tu nombre.</div>
                 </div>
 
                 <div class="mt-3">
                   <label for="orderEmail" class="form-label">Correo electrónico <span class="text-muted">(obligatorio)</span></label>
-                  <input id="orderEmail" class="form-control" type="email" placeholder="tu@correo.com" autocomplete="email">
-                  <div class="invalid-feedback">Escribe un correo válido.</div>
-                  <div class="form-text">Lo usamos para identificar tu pedido.</div>
+                  <input id="orderEmail" class="form-control" type="email" placeholder="tu@correo.com" autocomplete="email" required aria-invalid="false" aria-describedby="orderEmailHelp orderEmailError">
+                  <div class="invalid-feedback" id="orderEmailError">Escribe un correo válido.</div>
+                  <div class="form-text" id="orderEmailHelp">Lo usaremos para identificar tu pedido.</div>
                 </div>
 
                 <div class="mt-3" id="otpBlock" hidden>
@@ -200,10 +200,10 @@
                   <div class="mt-2" id="otpVerifyWrap" hidden>
                     <label for="otpCode" class="form-label">Código de verificación</label>
                     <div class="d-flex gap-2">
-                      <input id="otpCode" class="form-control" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456">
+                      <input id="otpCode" class="form-control" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456" aria-invalid="false" aria-describedby="otpCodeError otpStatus">
                       <button type="button" id="verifyCodeBtn" class="btn btn-caretto-outline btn-sm text-nowrap">Verificar</button>
                     </div>
-                    <div class="invalid-feedback">Escribe el código recibido.</div>
+                    <div class="invalid-feedback" id="otpCodeError">Escribe el código recibido.</div>
                   </div>
                   <p class="form-text mb-0 mt-2" id="otpStatus" role="status" aria-live="polite"></p>
                 </div>
@@ -235,14 +235,14 @@
               <p class="small text-muted">Acceso exclusivo del personal de la tienda. Usa tu correo y contraseña.</p>
               <form id="loginForm" novalidate>
                 <div class="mb-3">
-                  <label class="form-label" for="loginUser">Usuario</label>
-                  <input class="form-control" id="loginUser" type="text" autocomplete="username">
+                  <label class="form-label" for="loginUser">Correo electrónico</label>
+                  <input class="form-control" id="loginUser" type="email" autocomplete="username" required aria-invalid="false" aria-describedby="loginError">
                 </div>
                 <div class="mb-3">
                   <label class="form-label" for="loginPass">Contraseña</label>
-                  <input class="form-control" id="loginPass" type="password" autocomplete="current-password">
+                  <input class="form-control" id="loginPass" type="password" autocomplete="current-password" required aria-invalid="false" aria-describedby="loginError">
                 </div>
-                <div class="invalid-feedback d-none" id="loginError" role="alert">Rellena usuario y contraseña.</div>
+                <div class="invalid-feedback d-none" id="loginError" role="alert">Rellena correo y contraseña.</div>
                 <button class="btn btn-caretto w-100" id="loginBtn" type="submit">Entrar</button>
               </form>
               <a href="#inicio" class="d-block text-center small mt-3">← Volver a la tienda</a>
