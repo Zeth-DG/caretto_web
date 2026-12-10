@@ -1267,7 +1267,9 @@ hr {
 /* Marca escrita en texto: el PNG es azul sobre transparente y no se
    distingue del fondo azul marino del footer. Usa Dacherry, la misma
    tipografía del logo. */
-.footer-brand {
+/* Especificidad (0,2,0) > .site-footer p (0,1,1): si no, la regla
+   genérica de arriba pintaría estas etiquetas de crema. */
+.site-footer .footer-brand {
   margin-bottom: 0;
   font-family: var(--font-brand);
   font-size: clamp(1.9rem, 4vw, 2.4rem);
@@ -1276,14 +1278,14 @@ hr {
   color: var(--cream);
 }
 
-.footer-brand-sub {
+.site-footer .footer-brand-sub {
   margin-top: .3rem;
   margin-bottom: 0;
   font-family: var(--font-brand);
   font-weight: 400;
   font-style: normal; /* Dacherry no tiene itálica: sin faux italic. */
   font-size: 1.05rem;
-  /* "café" de la paleta: --crust. --chocolate no se vería sobre el azul. */
+  /* "tostado" de la paleta: --crust. --chocolate no se vería sobre el azul. */
   color: var(--crust);
 }
 
