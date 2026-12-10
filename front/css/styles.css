@@ -1267,6 +1267,14 @@ hr {
 /* Marca escrita en texto: el PNG es azul sobre transparente y no se
    distingue del fondo azul marino del footer. Usa Dacherry, la misma
    tipografía del logo. */
+/* Contenedor shrink-to-fit: se ajusta al ancho de "Caretto" y deja que
+   "Atelier de Pain" quede centrado realmente debajo de la palabra, y no
+   solo en el centro de la columna. */
+.site-footer .footer-brand-block {
+  display: inline-block;
+  text-align: center;
+}
+
 /* Especificidad (0,2,0) > .site-footer p (0,1,1): si no, la regla
    genérica de arriba pintaría estas etiquetas de crema. */
 .site-footer .footer-brand {
