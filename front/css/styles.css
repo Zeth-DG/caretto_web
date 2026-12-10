@@ -301,7 +301,12 @@ hr {
   width: auto;
 }
 
-/* Logo grande: la especificidad de .site-header gana a las restricciones
+/* Logo: 72px de alto con la relación actual del PNG (2395x1189 =
+   2.014) dan ~145px de ancho. Con min-height 130px y padding 1rem
+   (16+16), el espacio útil es 98px: a 100px el logo desbordaba y
+   estiraba la barra a 132px dejando solo 16px de holgura. A 72px
+   quedan 29px arriba y abajo, sin forzar el min-height.
+   La especificidad de .site-header gana a las restricciones
    de .navbar-brand de Bootstrap, sin necesidad de !important. */
 .site-header .navbar-brand.brand {
   padding: 0;
@@ -309,7 +314,7 @@ hr {
 }
 
 .site-header .navbar-brand .brand-logo {
-  height: 100px;
+  height: 72px;
   width: auto;
   max-height: none;
   object-fit: contain;
@@ -317,7 +322,7 @@ hr {
 
 @media (max-width: 575.98px) {
   .brand-logo { height: 46px; }
-  .site-header .navbar-brand .brand-logo { height: 64px; }
+  .site-header .navbar-brand .brand-logo { height: 56px; }
 }
 
 /* Navegación */
