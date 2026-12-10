@@ -1612,6 +1612,23 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
 
   function bindEvents() {
     document.addEventListener('click', (event) => {
+      /* Marca del header: si ya se está en #inicio, el hash no cambia y
+         no se dispara hashchange, por lo que showRoute() nunca corre y
+         el clic no hacía nada (no existía ningún elemento con
+         id="inicio", solo view-inicio). Se llama showRoute() a mano,
+         que hace exactamente lo mismo: mostrar la vista, subir al tope
+         y cerrar el menú móvil. */
+      const brandLink = event.target.closest('.navbar-brand');
+      if (brandLink) {
+        event.preventDefault();
+        if (getRoute() !== 'inicio') {
+          location.hash = '#inicio';
+        } else {
+          showRoute();
+        }
+        return;
+      }
+
       const scrollLink = event.target.closest('[data-scroll]');
       if (scrollLink) {
         event.preventDefault();
