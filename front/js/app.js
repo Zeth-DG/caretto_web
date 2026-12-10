@@ -259,18 +259,37 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     renderHomeMenu();
     try {
       const data = await api.getTodayMenu();
-      const items = Array.isArray(data && data.items) ? data.items : [];
+
+      // El contrato obliga a que un 200 traiga [menu_day_id, date, items].
+      // Si llega otra cosa —p. ej. un servidor estático que responde HTML
+      // con 200— no hay menú que mostrar, pero tampoco es un 404
+      // MENU_NOT_FOUND: se reporta como error reintentable.
+      if (!data || typeof data !== 'object' || !Array.isArray(data.items)) {
+        throw new ApiError('Respuesta inesperada del servidor', {
+          status: 0,
+          code: 'INVALID_RESPONSE',
+          body: data,
+        });
+      }
+
+      const items = data.items;
       state.menu = {
-        menuDayId: data && data.menu_day_id,
-        date: (data && data.date) || todayISO(),
+        menuDayId: data.menu_day_id,
+        date: data.date || todayISO(),
         items,
       };
       state.menuState = items.length ? 'SUCCESS' : 'EMPTY';
     } catch (err) {
       state.menu = null;
-      // 404 MENU_NOT_FOUND = "hoy no hay menú publicado": no es un error
-      // para el usuario, es el estado vacío (decisión anotada en el contrato).
-      state.menuState = (err instanceof ApiError && err.status === 404) ? 'EMPTY' : 'ERROR';
+      // Solo el 404 explícito del contrato (MENU_NOT_FOUND) significa
+      // "hoy no hay menú publicado": ese es el estado vacío. Cualquier
+      // otro 404 —p. ej. el de un servidor estático que no monta
+      // /api/v1— es un fallo de conexión y se muestra como error con
+      // botón de reintento, no como "no hay menú".
+      const sinMenu = err instanceof ApiError
+        && err.status === 404
+        && err.code === 'MENU_NOT_FOUND';
+      state.menuState = sinMenu ? 'EMPTY' : 'ERROR';
     }
     renderHomeMenu();
   }
