@@ -43,6 +43,17 @@
   src: url("../assets/fonts/plus-jakarta-sans-latin.woff2") format("woff2");
 }
 
+/* Fuente del logo (Dacherry, Khurasan). Solo peso Regular: no existe
+   variante Bold, por eso se usa font-weight: 400 para evitar el faux
+   bold que ensuciaría una tipografía de pincel. */
+@font-face {
+  font-family: "Dacherry";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../assets/fonts/Dacherry.otf") format("opentype");
+}
+
 /* =========================================================
    2. Variables
    ========================================================= */
@@ -76,8 +87,10 @@
   --radius-sm: 10px;
 
   /* Tipografía */
-  --font-display: "Fraunces", "Dacherry", Georgia, "Times New Roman", serif;
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
   --font-body: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  /* Marca (la del logo): Dacherry, con Fraunces como respaldo. */
+  --font-brand: "Dacherry", "Fraunces", Georgia, serif;
 
   /* Bootstrap overrides */
   --bs-body-color: var(--chocolate);
@@ -1252,12 +1265,13 @@ hr {
 .site-footer .eyebrow { color: var(--crust); }
 
 /* Marca escrita en texto: el PNG es azul sobre transparente y no se
-   distingue del fondo azul marino del footer. */
+   distingue del fondo azul marino del footer. Usa Dacherry, la misma
+   tipografía del logo. */
 .footer-brand {
   margin-bottom: 0;
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: clamp(1.9rem, 4vw, 2.4rem);
-  font-weight: 700;
+  font-weight: 400; /* Dacherry solo tiene Regular: sin faux bold. */
   line-height: 1;
   color: var(--cream);
 }
@@ -1265,8 +1279,9 @@ hr {
 .footer-brand-sub {
   margin-top: .3rem;
   margin-bottom: 0;
-  font-family: var(--font-display);
-  font-style: italic;
+  font-family: var(--font-brand);
+  font-weight: 400;
+  font-style: normal; /* Dacherry no tiene itálica: sin faux italic. */
   font-size: 1.05rem;
   /* "café" de la paleta: --crust. --chocolate no se vería sobre el azul. */
   color: var(--crust);

@@ -72,6 +72,8 @@ const MIME = {
     '.webp': 'image/webp',
     '.ico': 'image/x-icon',
     '.woff2': 'font/woff2',
+    '.otf': 'font/otf',
+    '.ttf': 'font/ttf',
 };
 
 /* ---------- utilidades ---------- */
