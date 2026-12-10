@@ -102,6 +102,12 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
 
   const validEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 
+  const validOrderName = (v) => {
+    const clean = (v || '').trim().replace(/\s+/g, ' ');
+    if (clean.length < 3) return false;
+    return /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' -]+$/.test(clean);
+  };
+
   function addDaysISO(iso, days) {
     const d = new Date(iso + 'T00:00:00');
     d.setDate(d.getDate() + days);
@@ -550,7 +556,7 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     const opt = el.selectedOptions[0];
     // Una opción deshabilitada es un slot lleno o bloqueado.
     const slotInvalid = !el.value || !opt || opt.disabled;
-    const nameInvalid = !name;
+    const nameInvalid = !validOrderName(name);
     const emailInvalid = !validEmail(email);
 
     setFieldInvalid(el, slotInvalid);
