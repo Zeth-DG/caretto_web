@@ -2,13 +2,15 @@
 
 Esta guía es para levantar el backend en tu máquina y conectarlo a la base de datos en Neon.
 
+> **Estado (22 dic 2026, Bloque 4):** el backend ya incluye auth (OTP de cliente + JWT, login admin), `admin/**`, migraciones **V1–V7** y suite de tests con H2. Para el paso a paso de pruebas manuales (mock/backend real) usa **`docs/GUIA_PRUEBAS_MANUALES.md`**; para el contrato HTTP contra Neon, `docs/GUIA_E2E_NEON.md`.
+
 ---
 
 ## Checklist rápido
 
 - [ ] Tener Java 21
 - [ ] Tener IntelliJ IDEA
-- [ ] Clonar el repo y cambiar a la rama `develop`
+- [ ] Clonar el repo y cambiar a la rama de trabajo (`moscas` al momento de escribir esto)
 - [ ] Abrir `backend/app` en IntelliJ
 - [ ] Pedir los datos de conexión (`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`)
 - [ ] Crear la Run Configuration con esas variables
@@ -42,11 +44,11 @@ java version "21.x.x"
 ```powershell
 git clone https://github.com/Zeth-DG/caretto_web.git
 cd caretto_web
-git checkout develop
+git checkout moscas
 git pull
 ```
 
-> Si ya tienes el repo clonado, solo entra a la carpeta y haz `git checkout develop` y `git pull`.
+> Si ya tienes el repo clonado, solo entra a la carpeta y haz `git checkout moscas` y `git pull`. (La rama `develop` era la referencia de las primeras semanas; el estado actual de Bloques 1–4 vive en `moscas`.)
 
 ---
 
@@ -106,11 +108,23 @@ Pídelos al equipo por privado. Necesitas exactamente tres valores:
 | `DB_USERNAME` | `neondb_owner` |
 | `DB_PASSWORD` | `<password>` |
 
+Variables **opcionales** en dev (tienen default local o mock):
+
+| Variable | Default en dev | Para qué sirve |
+|---|---|---|
+| `JWT_SECRET` | Secreto de desarrollo | Firma HS256 de los JWT (en prod es obligatorio, ≥ 32 caracteres) |
+| `JWT_TTL_MINUTES` | `480` | Vigencia del JWT en minutos |
+| `EMAIL_PROVIDER` | `mock` | `mock` imprime el OTP en consola (`app.email.log-code=true`); `resend` envía correo real |
+| `EMAIL_API_KEY` | — | API key de Resend (solo con `EMAIL_PROVIDER=resend`) |
+| `EMAIL_FROM` | — | Remitente verificado en Resend (solo con `EMAIL_PROVIDER=resend`) |
+| `EMAIL_LOG_CODE` | `true` en dev | Permite imprimir el OTP en logs solo en el mock de desarrollo |
+
 Notas:
 
 - `DB_URL` debe empezar con `jdbc:postgresql://` y terminar en `?sslmode=require`.
-- Usa el host del branch que te indiquen (dev). Si el host contiene `-pooler`, comenta con el equipo antes de usarlo para migraciones.
+- Usa el host del branch que te indiquen (dev). Si el host contiene `-pooler`, comenta con el equipo antes de usarlo para migraciones (en prod `FLYWAY_URL` usa el endpoint directo).
 - **No uses el branch `production`** salvo que el equipo te lo indique.
+- En dev el OTP se imprime en la consola de Spring como `[email mock] Codigo OTP para <correo>: <6 dígitos>`; con `EMAIL_PROVIDER=resend` llega al correo.
 
 ---
 
@@ -157,6 +171,8 @@ Notas:
 3. Clic en **Apply** y luego **OK**.
 
 > No necesitas configurar el perfil: `application.properties` ya tiene `spring.profiles.active=dev`.
+>
+> Tampoco necesitas definir `JWT_SECRET` ni las variables de correo en dev: hay defaults de desarrollo y `EMAIL_PROVIDER=mock` (el OTP sale en consola). Si quieres probar correo real, agrega `EMAIL_PROVIDER=resend`, `EMAIL_API_KEY` y `EMAIL_FROM`.
 
 ### 6.3 Alternativa: escribir las variables en una sola línea
 
@@ -183,9 +199,18 @@ Tomcat started on port 8080 (http)
 Started AppApplication in X.XXX seconds
 ```
 
-Es normal que Flyway diga **"up to date"**: las migraciones ya están aplicadas en la base compartida. No es un error.
+En un branch nuevo se verán las migraciones **V1–V7** (`Successfully applied 7 migrations`); en una base ya migrada es normal que Flyway diga **"up to date"**. No es un error.
 
-Si ves `Tomcat started on port 8080` y no hay excepciones rojas, ya estás conectado.
+Si ves `Tomcat started on port 8080` y no hay excepciones rojas, ya estás conectado. Comprueba con `curl.exe -s -i http://localhost:8080/api/v1/health` (debe dar `200 {"status":"ok"}`).
+
+### Tests automáticos (sin credenciales)
+
+```powershell
+cd backend\app
+.\gradlew.bat test --console=plain
+```
+
+Usan H2 en modo PostgreSQL con migraciones propias en `src/test/resources/db/migration-h2/` (V1–V7); no tocan Neon. Al cierre del Bloque 4 son **133 tests en 18 clases, 0 fallos**.
 
 ---
 
@@ -239,7 +264,7 @@ Para detenerlo: `Ctrl + C`.
 
 - **Nunca subas credenciales al repositorio.** No commitees `.env.local`.
 - No compartas el password en grupos públicos.
-- No edites migraciones (`V1`, `V2`) que ya fueron aplicadas. Si necesitas cambiar el esquema, se crea una `V3`.
+- No edites migraciones ya aplicadas (`V1`–`V7`). Si necesitas cambiar el esquema, se crea una migración nueva (`V8`, `V9`, …).
 - No corras `flyway clean` ni borres tablas si están usando un branch compartido.
 - Si tienes dudas, manda el log del error al equipo.
 

@@ -1,5 +1,7 @@
 # Auditoría de Formularios, Labels y Mensajes de Error — Caretto (KAN-85)
 
+> **Nota (22 dic 2026) — documento histórico.** Los flujos de este archivo se consolidaron y actualizaron en **`docs/GUIA_PRUEBAS_MANUALES.md`** (modos mock/backend, cold start, Formspree, cliente OTP, panel admin con JWT y móvil). Si hay diferencias, manda la guía nueva.
+
 ## Alcance revisado
 - `front/index.html` (vistas `#view-pedido` y `#view-login`)
 - `front/js/views/loginAdmin.js` (validación, envío y mensajes de error de `#view-login`)

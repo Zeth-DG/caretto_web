@@ -1,3 +1,6 @@
+server:
+  port: ${PORT:8080}
+
 spring:
   datasource:
     url: "${DB_URL}"
@@ -35,3 +38,17 @@ spring:
 logging:
   level:
     root: WARN
+
+# --- Auth (E2) ---
+app:
+  jwt:
+    # Obligatorio en prod (>= 32 caracteres); sin el, la app no arranca.
+    secret: "${JWT_SECRET}"
+    ttl-minutes: ${JWT_TTL_MINUTES:480}
+  email:
+    # resend: proveedor real (EMAIL_API_KEY + EMAIL_FROM obligatorios al enviar).
+    provider: ${EMAIL_PROVIDER:resend}
+    log-code: false
+    resend:
+      api-key: ${EMAIL_API_KEY:}
+      from: ${EMAIL_FROM:}

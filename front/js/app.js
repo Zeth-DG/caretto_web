@@ -3,7 +3,12 @@
    SPA de una página con rutas por hash y estado en localStorage.
    ========================================================= */
 import { api, ApiError } from './api/client.js';
-import { saveCustomer, customerEmail } from './api/customerSession.js';
+import {
+  saveCustomer,
+  customerEmail,
+  isVerifiedEmail,
+  clearCustomerToken,
+} from './api/customerSession.js';
 import { renderLoading, renderError, renderEmpty } from './ui/components.js';
 
 (function () {
@@ -19,6 +24,14 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
       { id: 'w14', label: '14:00 – 16:00', start: '14:00' },
       { id: 'w18', label: '18:00 – 20:00', start: '18:00' }
     ]
+  };
+
+  // E6-05: tolerancia al cold start de planes free (Render/Fly/Railway...).
+  // Intento inicial inmediato + reintentos con backoff 2s, 4s y 8s.
+  const HEALTH = {
+    attempts: 4,
+    backoffMs: [2000, 4000, 8000],
+    timeoutMs: 8000,
   };
 
   // Mismos productos y precios que el seed V4 y que el mock de la API.
@@ -67,14 +80,30 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     }
   };
 
-  const STATUS_LABELS = { pendiente: 'Pendiente', listo: 'Listo', entregado: 'Entregado' };
+  // Estados del contrato (OrderStatus en inglés) y su etiqueta en el panel.
+  const ORDER_STATUS_LABELS = {
+    PENDING: 'Pendiente',
+    PREPARING: 'En preparación',
+    READY: 'Listo',
+    PAID: 'Pagado',
+    DELIVERED: 'Entregado',
+    CANCELLED: 'Cancelado',
+  };
+
+  // Misma tabla de transiciones que OrderStatus.canTransitionTo (backend).
+  const ORDER_TRANSITIONS = {
+    PENDING: ['PREPARING', 'CANCELLED'],
+    PREPARING: ['READY', 'CANCELLED'],
+    READY: ['PAID', 'CANCELLED'],
+    PAID: ['DELIVERED'],
+    DELIVERED: [],
+    CANCELLED: [],
+  };
+
   const STEP_LABELS = ['Qué necesitas', 'Detalles', 'Entrega y contacto', 'Revisión'];
 
   const LS = {
     cart: 'caretto.cart.v1',
-    availability: 'caretto.availability.v1',
-    blocked: 'caretto.blocked.v1',
-    orders: 'caretto.orders.v1',
     auth: 'caretto.auth.v1'
   };
 
@@ -192,11 +221,8 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     return out;
   }
 
-  const savedBlocked = loadJSON(LS.blocked, []);
   const state = {
     cart: sanitizeCart(loadJSON(LS.cart, {})),
-    availability: loadJSON(LS.availability, {}) || {},
-    blocked: new Set(Array.isArray(savedBlocked) ? savedBlocked.filter((s) => SLOTS.includes(s)) : []),
     confirmation: null,
     custom: { step: 1, sub: 1, type: '', detailDone: false, details: {} },
     // Datos públicos de la API (D3-L1)
@@ -204,12 +230,31 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     menuState: 'IDLE',     // IDLE | LOADING | SUCCESS | EMPTY | ERROR
     slots: [],             // [{ slot_id, time, is_available, spots_left }]
     slotsState: 'IDLE',    // IDLE | LOADING | SUCCESS | EMPTY | ERROR
-    otpAvailable: true,    // false cuando el backend aún no implementa OTP
+    // Catálogo conocido (product_id -> { product_id, name, base_price }) a
+    // partir del menú público y del menú admin; sirve para crear un menú
+    // en una fecha que todavía no tiene uno.
+    catalog: new Map(),
+    // Panel admin (datos reales de /admin/**)
+    panel: {
+      date: todayISO(),
+      orders: { status: 'IDLE', items: [], totalItems: 0, error: null },
+      menu: { status: 'IDLE', data: null, missing: false, error: null },
+      slots: { status: 'IDLE', items: [], error: null }
+    },
+    // Conexión con el servidor (E6-05): IDLE | CHECKING | WAKING | READY | ERROR
+    server: {
+      status: 'IDLE',
+      attempt: 0,
+      generation: 0,
+      showChecking: false,
+      timer: null,
+      cancelWait: null,
+      controller: null,
+    },
     sending: false         // evita doble envío de POST /orders
   };
 
   const getProduct = (id) => PRODUCTS.find((p) => p.id === id);
-  const isActive = (id) => state.availability[id] !== false;
 
   // Fusión del catálogo local con el menú real de la API (emparejado por
   // nombre): de la API salen product_id, price y stock_available; del
@@ -221,10 +266,13 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     const item = apiItemFor(p);
     return item ? Number(item.price) : Number((p && p.price) || 0);
   };
-  // null = el menú de la API aún no cargó (no se puede límitar nada aún)
+  // null = el menú de la API aún no cargó (no se puede limitar nada aún).
+  // Si ya cargó y el producto no está en el menú, se trata como agotado.
   const stockOf = (p) => {
     const item = apiItemFor(p);
-    return item ? Number(item.stock_available || 0) : null;
+    if (item) return Number(item.stock_available || 0);
+    if (state.menuState === 'SUCCESS' || state.menuState === 'EMPTY') return 0;
+    return null;
   };
 
   const cartEntries = () => Object.keys(state.cart)
@@ -238,7 +286,6 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
   function changeQty(id, delta) {
     const product = getProduct(id);
     if (!product) return;
-    if (delta > 0 && !isActive(id)) return;
     const next = Math.max(0, (state.cart[id] || 0) + delta);
     // Si el menú de la API ya cargó, no deja pasar de stock_available:
     // el backend rechazaría el pedido con INSUFFICIENT_STOCK.
@@ -251,7 +298,218 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     renderCart();
   }
 
+  /* ===================== Cold start (E6-05) ===================== */
+
+  function renderServerBanner() {
+    const banner = $('#serverBanner');
+    const text = $('#serverBannerText');
+    const btn = $('#serverRetryBtn');
+    if (!banner || !text) return;
+
+    const s = state.server;
+    const visible = s.status === 'WAKING'
+      || s.status === 'ERROR'
+      || (s.status === 'CHECKING' && (s.showChecking || s.attempt > 1));
+
+    banner.classList.toggle('d-none', !visible);
+    banner.classList.toggle('is-error', s.status === 'ERROR');
+    if (!visible) return;
+
+    let message = 'Despertando servidor, puede tardar unos segundos…';
+    if (s.status === 'ERROR') {
+      message = 'No pudimos conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.';
+    } else if (s.status === 'CHECKING' && s.showChecking && s.attempt <= 1) {
+      message = 'Conectando con el servidor…';
+    }
+
+    text.innerHTML = '';
+    if (s.status !== 'ERROR') {
+      const dot = document.createElement('span');
+      dot.className = 'server-banner-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      text.appendChild(dot);
+    }
+    const label = document.createElement('span');
+    label.textContent = message;
+    text.appendChild(label);
+
+    if (btn) {
+      btn.disabled = s.status === 'CHECKING';
+      btn.textContent = s.status === 'ERROR' ? 'Reintentar' : 'Reintentar ahora';
+    }
+  }
+
+  async function pingHealth() {
+    const controller = new AbortController();
+    state.server.controller = controller;
+    const timeout = setTimeout(() => controller.abort(), HEALTH.timeoutMs);
+    try {
+      const data = await api.health({ signal: controller.signal });
+      if (!data || data.status !== 'ok') {
+        throw new ApiError('El servidor aún no está listo', {
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          body: data,
+        });
+      }
+      return true;
+    } finally {
+      clearTimeout(timeout);
+      if (state.server.controller === controller) state.server.controller = null;
+    }
+  }
+
+  function waitForRetry(ms) {
+    return new Promise((resolve) => {
+      const finish = () => {
+        state.server.timer = null;
+        state.server.cancelWait = null;
+        resolve();
+      };
+      state.server.cancelWait = finish;
+      state.server.timer = setTimeout(finish, ms);
+    });
+  }
+
+  function cancelServerWait() {
+    if (state.server.timer) clearTimeout(state.server.timer);
+    state.server.timer = null;
+    const cancel = state.server.cancelWait;
+    state.server.cancelWait = null;
+    if (cancel) cancel();
+  }
+
+  // Espera a que GET /api/v1/health responda 200 {status:"ok"}.
+  // Mientras espera, el banner explica el cold start; tras agotar los
+  // intentos muestra el error con botón "Reintentar" (manual = true).
+  async function waitForServer({ manual = false } = {}) {
+    const s = state.server;
+    if (!manual && s.status === 'READY') return;
+    if (!manual && s.status === 'CHECKING') return;
+
+    s.generation += 1;
+    const generation = s.generation;
+    cancelServerWait();
+    if (s.controller) s.controller.abort();
+
+    s.status = 'CHECKING';
+    s.showChecking = manual;
+    s.attempt = 0;
+    renderServerBanner();
+
+    for (let i = 0; i < HEALTH.attempts; i += 1) {
+      if (generation !== s.generation) return;
+      s.attempt = i + 1;
+      renderServerBanner();
+
+      // Si el primer ping tarda (>1.2 s), el banner aparece aunque el
+      // servidor todavía no haya dado error: el usuario entiende la espera.
+      let slowTimer = null;
+      if (i === 0 && !s.showChecking) {
+        slowTimer = setTimeout(() => {
+          if (generation === s.generation && s.status === 'CHECKING') {
+            s.showChecking = true;
+            renderServerBanner();
+          }
+        }, 1200);
+      }
+
+      let ok = false;
+      try {
+        ok = await pingHealth();
+      } catch (err) {
+        ok = false;
+      } finally {
+        if (slowTimer) clearTimeout(slowTimer);
+      }
+      if (generation !== s.generation) return;
+
+      if (ok) {
+        s.status = 'READY';
+        s.showChecking = false;
+        renderServerBanner();
+        onServerReady();
+        return;
+      }
+
+      if (i < HEALTH.attempts - 1) {
+        s.status = 'WAKING';
+        renderServerBanner();
+        await waitForRetry(HEALTH.backoffMs[i]);
+        if (generation !== s.generation) return;
+        s.status = 'CHECKING';
+        renderServerBanner();
+      } else {
+        s.status = 'ERROR';
+        s.showChecking = false;
+        renderServerBanner();
+        onServerUnavailable();
+      }
+    }
+  }
+
+  function onServerReady() {
+    state.menuState = 'IDLE';
+    state.slotsState = 'IDLE';
+    loadMenu();
+    loadSlots();
+    if (getRoute() === 'panel' && isAuthed()) {
+      loadPanelOrders();
+      loadPanelMenu();
+      loadPanelSlots();
+    }
+  }
+
+  function onServerUnavailable() {
+    const msg = 'No pudimos conectar con el servidor. Revisa tu conexión.';
+    if (state.menuState !== 'SUCCESS' && state.menuState !== 'EMPTY') {
+      state.menuState = 'ERROR';
+      renderHomeMenu();
+      renderProducts();
+      renderCart();
+    }
+    if (state.slotsState !== 'SUCCESS' && state.slotsState !== 'EMPTY') {
+      state.slotsState = 'ERROR';
+      refreshPickupOptions();
+    }
+    if (getRoute() === 'panel' && isAuthed()) {
+      if (state.panel.orders.status !== 'SUCCESS') {
+        state.panel.orders = { status: 'ERROR', items: [], totalItems: 0, error: msg };
+      }
+      if (state.panel.menu.status !== 'SUCCESS') {
+        state.panel.menu = { status: 'ERROR', data: null, missing: false, error: msg };
+      }
+      if (state.panel.slots.status !== 'SUCCESS') {
+        state.panel.slots = { status: 'ERROR', items: [], error: msg };
+      }
+      renderPanel();
+    }
+  }
+
   /* ===================== Datos públicos (API) ===================== */
+
+  // Guarda en state.catalog los productos que devuelva cualquier endpoint
+  // (menú público o admin) para poder armar un menú desde el panel.
+  function rememberCatalog(items) {
+    if (!Array.isArray(items)) return false;
+    let changed = false;
+    items.forEach((item) => {
+      if (!item || item.product_id == null) return;
+      const id = Number(item.product_id);
+      const prev = state.catalog.get(id);
+      const rawPrice = item.base_price != null ? item.base_price : item.price;
+      const base = rawPrice != null && Number.isFinite(Number(rawPrice))
+        ? Number(rawPrice)
+        : (prev ? prev.base_price : 0);
+      state.catalog.set(id, {
+        product_id: id,
+        name: item.name || (prev && prev.name) || `Producto ${id}`,
+        base_price: base,
+      });
+      changed = true;
+    });
+    return changed;
+  }
 
   async function loadMenu() {
     if (state.menuState === 'LOADING') return;
@@ -273,6 +531,7 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
       }
 
       const items = data.items;
+      rememberCatalog(items);
       state.menu = {
         menuDayId: data.menu_day_id,
         date: data.date || todayISO(),
@@ -292,6 +551,11 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
       state.menuState = sinMenu ? 'EMPTY' : 'ERROR';
     }
     renderHomeMenu();
+    renderProducts();
+    renderCart();
+    // Si el panel está creando un menú para una fecha sin menú, el catálogo
+    // recién cargado le permite mostrar las filas de productos.
+    if (state.panel.menu.status === 'MISSING') renderPanelMenu();
   }
 
   async function loadSlots() {
@@ -318,8 +582,16 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     loadSlots();
   }
 
-  window.reintentarMenu = () => { state.menuState = 'IDLE'; loadMenu(); };
-  window.reintentarSlots = () => { state.slotsState = 'IDLE'; loadSlots(); };
+  window.reintentarMenu = () => {
+    if (state.server.status !== 'READY') { waitForServer({ manual: true }); return; }
+    state.menuState = 'IDLE';
+    loadMenu();
+  };
+  window.reintentarSlots = () => {
+    if (state.server.status !== 'READY') { waitForServer({ manual: true }); return; }
+    state.slotsState = 'IDLE';
+    loadSlots();
+  };
 
   /* ===================== Inicio ===================== */
 
@@ -349,7 +621,7 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     host.innerHTML = state.menu.items.map((item) => {
       const local = PRODUCTS.find((p) => p.name === item.name);
       const stock = Number(item.stock_available || 0);
-      const active = stock > 0 && (!local || isActive(local.id));
+      const active = stock > 0;
       const desc = item.description || (local && local.desc) || '';
       return `
         <div class="col-6 col-lg-3">
@@ -375,7 +647,7 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
   function productCard(p) {
     const stock = stockOf(p);
     const agotado = stock !== null && stock <= 0;
-    const active = isActive(p.id) && !agotado;
+    const active = !agotado;
     const qty = state.cart[p.id] || 0;
     let control;
 
@@ -482,15 +754,11 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
 
     const current = sel.value;
     // El value de cada opción es el slot_id real (lo que viaja en el payload).
-    // state.blocked es el bloqueo local del panel de tienda; la API ya omite
-    // los bloqueados de verdad y trae los llenos con is_available:false.
+    // La API ya omite los bloqueados y trae los llenos con is_available:false.
     sel.innerHTML = '<option value="">Elige una hora</option>' + state.slots.map((s) => {
       const hm = shortTime(s.time);
-      const blocked = state.blocked.has(hm);
       const full = !s.is_available || Number(s.spots_left) <= 0;
-      const disabled = blocked || full;
-      const suffix = blocked ? ' · bloqueado' : full ? ' · sin cupo' : '';
-      return `<option value="${s.slot_id}"${disabled ? ' disabled' : ''}>${hm}${suffix}</option>`;
+      return `<option value="${s.slot_id}"${full ? ' disabled' : ''}>${hm}${full ? ' · sin cupo' : ''}</option>`;
     }).join('');
 
     if (current && Array.from(sel.options).some((o) => o.value === current && !o.disabled)) {
@@ -504,11 +772,9 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     const sel = $('#cTime');
     if (!sel) return;
     const current = sel.value;
-    sel.innerHTML = '<option value="">Elige una hora</option>' + SLOTS.map((s) => {
-      const blocked = state.blocked.has(s);
-      return `<option value="${s}"${blocked ? ' disabled' : ''}>${s}${blocked ? ' · bloqueado' : ''}</option>`;
-    }).join('');
-    if (current && !state.blocked.has(current)) sel.value = current;
+    sel.innerHTML = '<option value="">Elige una hora</option>' + SLOTS
+      .map((s) => `<option value="${s}">${s}</option>`).join('');
+    if (current) sel.value = current;
   }
 
   function fillWindowSelect(sel) {
@@ -531,7 +797,7 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     INVALID_DATE: 'La fecha de recogida ya no es válida.',
     MENU_NOT_FOUND: 'Ya no hay menú publicado para hoy.',
     VALIDATION_ERROR: 'Revisa los datos del pedido.',
-    UNAUTHORIZED: 'Necesitamos tu correo para identificar el pedido.',
+    UNAUTHORIZED: 'Verifica tu correo electrónico para identificar el pedido.',
     RATE_LIMITED: 'Demasiados intentos. Espera un momento.',
     INTERNAL_ERROR: 'El servidor falló. Intenta de nuevo en unos minutos.',
   };
@@ -540,6 +806,7 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     // Sin ApiError fue un fallo de red (fetch rechazado), igual que en loginAdmin.
     if (!(err instanceof ApiError)) return 'No pudimos conectar con el servidor. Revisa tu conexión.';
     if (err.status === 0) return 'No pudimos conectar con el servidor. Revisa tu conexión.';
+    if (err.status === 401) return 'Tu verificación expiró. Solicita un código y verifica tu correo de nuevo.';
     if (err.status >= 500) return 'El servidor falló. Inténtalo de nuevo en un momento.';
     return ORDER_ERRORS[err.code] || err.message || 'No pudimos procesar tu pedido.';
   }
@@ -584,6 +851,15 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
 
     if (slotInvalid || nameInvalid || emailInvalid) return;
 
+    // El correo debe estar verificado con OTP: POST /orders exige JWT de cliente.
+    if (!isVerifiedEmail(email)) {
+      showCheckoutError('Verifica tu correo electrónico con el código antes de continuar.');
+      syncOtpVisibility();
+      const block = $('#otpBlock');
+      if (block) block.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
     hideCheckoutError();
 
     // ---- Recogida: pedido real contra la API ----
@@ -618,15 +894,10 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
         mode: 'pickup',
         items: entries.map((e) => ({ name: e.product.name, qty: e.qty, price: priceOf(e.product) })),
         total: Number(res.total) || 0,
-        status: 'pendiente',
+        status: res.status || 'PENDING',
         message: res.message,
         createdAt: Date.now(),
       };
-
-      // Se anota también en el almacén local para que el panel de tienda lo muestre.
-      const store = ordersStore();
-      store.list.push({ ...order, code: newOrderCode(store) });
-      saveJSON(LS.orders, store);
 
       state.confirmation = { kind: 'normal', order };
 
@@ -669,7 +940,11 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     const wrap = $('#otpVerifyWrap');
     if (wrap) wrap.hidden = true;
     const code = $('#otpCode');
-    if (code) { code.value = ''; code.disabled = false; }
+    if (code) {
+      code.value = '';
+      code.disabled = false;
+      setFieldInvalid(code, false);
+    }
     const verify = $('#verifyCodeBtn');
     if (verify) verify.disabled = false;
     const status = $('#otpStatus');
@@ -677,9 +952,9 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     syncOtpVisibility();
   }
 
-  // El bloque OTP solo aparece con un correo válido. Si el backend todavía no
-  // implementa los endpoints (mock hoy, Vanya pendiente), se oculta el botón
-  // y se explica: se puede pedir igualmente solo con el correo.
+  // El bloque OTP solo aparece con un correo válido. Con el correo verificado
+  // se oculta el botón de envío y se muestra el estado; si el correo cambia,
+  // se descarta el token anterior y se pide un código nuevo.
   function syncOtpVisibility() {
     const block = $('#otpBlock');
     const emailEl = $('#orderEmail');
@@ -689,13 +964,17 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     block.hidden = !ok;
     if (!ok) return;
 
-    if (!state.otpAvailable) {
-      const btn = $('#requestCodeBtn');
-      if (btn) btn.hidden = true;
-      const status = $('#otpStatus');
-      if (status && !status.textContent) {
-        status.textContent = 'La verificación por código aún no está disponible; puedes continuar con tu correo.';
-      }
+    const requestBtn = $('#requestCodeBtn');
+    const wrap = $('#otpVerifyWrap');
+    const status = $('#otpStatus');
+
+    if (isVerifiedEmail(emailEl.value)) {
+      if (requestBtn) requestBtn.hidden = true;
+      if (wrap) wrap.hidden = true;
+      if (status) status.textContent = 'Correo verificado ✓';
+    } else {
+      if (requestBtn) requestBtn.hidden = false;
+      if (status && status.textContent === 'Correo verificado ✓') status.textContent = '';
     }
   }
 
@@ -723,8 +1002,10 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
       emailEl.addEventListener('input', () => {
         setFieldInvalid(emailEl, false);
         hideCheckoutError();
+        // Si el correo ya no coincide con el verificado, el token anterior
+        // no sirve para este correo y se descarta.
+        if (!isVerifiedEmail(emailEl.value)) clearCustomerToken();
         resetOtpUi();
-        syncOtpVisibility();
       });
     }
 
@@ -760,7 +1041,7 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
       const code = $('#otpCode');
       if (code) code.focus();
     } catch (err) {
-      handleOtpError(err, btn, status, 'No pudimos enviar el código. Intenta de nuevo.');
+      handleOtpError(err, status, 'No pudimos enviar el código. Intenta de nuevo.');
     } finally {
       if (!btn.hidden) btn.disabled = false;
     }
@@ -783,31 +1064,20 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     try {
       const res = await api.verifyCode(email, code);
       saveCustomer({ email, token: res && res.token, user: res && res.user });
-      status.textContent = 'Correo verificado ✓';
       codeEl.value = '';
-      const wrap = $('#otpVerifyWrap');
-      if (wrap) wrap.hidden = true;
+      codeEl.disabled = false;
+      hideCheckoutError();
+      syncOtpVisibility();
     } catch (err) {
       codeEl.disabled = false;
-      handleOtpError(err, btn, status, 'No pudimos verificar el código. Intenta de nuevo.');
+      handleOtpError(err, status, 'No pudimos verificar el código. Intenta de nuevo.');
       if (err instanceof ApiError && err.code === 'INVALID_OTP') codeEl.focus();
     } finally {
       if (!btn.hidden) btn.disabled = false;
     }
   }
 
-  function handleOtpError(err, btn, status, fallback) {
-    if (err instanceof ApiError && err.status === 404) {
-      // El backend/mock aún no implementa OTP: degradar a solo correo.
-      state.otpAvailable = false;
-      const requestBtn = $('#requestCodeBtn');
-      if (requestBtn) requestBtn.hidden = true;
-      btn.hidden = true;
-      const wrap = $('#otpVerifyWrap');
-      if (wrap) wrap.hidden = true;
-      status.textContent = 'La verificación por código aún no está disponible; puedes continuar con tu correo.';
-      return;
-    }
+  function handleOtpError(err, status, fallback) {
     if (err instanceof ApiError && err.code === 'RATE_LIMITED') {
       status.textContent = 'Demasiadas solicitudes. Espera un momento y vuelve a intentar.';
       return;
@@ -816,62 +1086,11 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
       status.textContent = 'El código no es correcto o expiró.';
       return;
     }
-    status.textContent = (err instanceof ApiError && err.message) ? err.message : fallback;
-  }
-
-  /* ===================== Pedidos del panel ===================== */
-
-  function seedOrders() {
-    return [
-      {
-        code: 'C-1041', customer: 'Mariana López', time: '12:30', mode: 'pickup',
-        items: [{ name: 'Croissant de chocolate', qty: 2, price: 35 }, { name: 'Tarta de frambuesa', qty: 1, price: 55 }],
-        total: 125, status: 'pendiente'
-      },
-      {
-        code: 'C-1042', customer: 'Jorge Ruiz', time: '12:30', mode: 'pickup',
-        items: [{ name: 'Nido de manzana con queso', qty: 1, price: 48 }, { name: 'Tarta de uva', qty: 1, price: 55 }],
-        total: 103, status: 'listo'
-      },
-      {
-        code: 'C-1043', customer: 'Sofía Herrera', time: '13:00', mode: 'pickup',
-        items: [{ name: 'Nido de manzana con queso', qty: 4, price: 48 }],
-        total: 192, status: 'pendiente'
-      },
-      {
-        code: 'C-1044', customer: 'Diego Salas', time: '14:30', mode: 'pickup',
-        items: [{ name: 'Tarta de frambuesa', qty: 1, price: 55 }],
-        total: 55, status: 'pendiente'
-      },
-      {
-        code: 'C-1045', customer: 'Ana Torres', time: '18:00', mode: 'pickup',
-        items: [{ name: 'Croissant de chocolate', qty: 6, price: 35 }],
-        total: 210, status: 'entregado'
-      },
-      {
-        code: 'C-1046', customer: 'Luis Medina', time: '19:00', mode: 'pickup',
-        items: [{ name: 'Tarta de uva', qty: 1, price: 55 }, { name: 'Tarta de frambuesa', qty: 1, price: 55 }],
-        total: 110, status: 'listo'
-      }
-    ];
-  }
-
-  function ordersStore() {
-    const today = todayISO();
-    let store = loadJSON(LS.orders, null);
-    if (!store || store.date !== today || !Array.isArray(store.list)) {
-      store = { date: today, list: seedOrders() };
-      saveJSON(LS.orders, store);
+    if (err instanceof ApiError && err.status >= 500) {
+      status.textContent = 'El servidor falló. Inténtalo de nuevo en un momento.';
+      return;
     }
-    return store;
-  }
-
-  function newOrderCode(store) {
-    let code;
-    do {
-      code = 'C-' + Math.floor(1000 + Math.random() * 9000);
-    } while (store.list.some((o) => o.code === code));
-    return code;
+    status.textContent = (err instanceof ApiError && err.message) ? err.message : fallback;
   }
 
   /* ===================== Confirmación ===================== */
@@ -1242,7 +1461,7 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
 
     if (mode === 'pickup') {
       const time = $('#cTime');
-      if (!time.value || state.blocked.has(time.value)) { time.classList.add('is-invalid'); ok = false; }
+      if (!time.value) { time.classList.add('is-invalid'); ok = false; }
       else time.classList.remove('is-invalid');
     } else {
       const win = $('#cWindow');
@@ -1452,28 +1671,119 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
 
   /* ===================== Panel interno ===================== */
 
-  function renderPanel() {
-    const store = ordersStore();
-    const date = $('#panelDate');
-    if (date) date.textContent = 'Hoy, ' + formatLongDate(todayISO());
-    renderPanelStats(store.list);
-    renderOrders(store.list);
-    renderPanelProducts();
-    renderSlotGrid();
+  const ADMIN_ERRORS = {
+    MENU_NOT_FOUND: 'No existe un menú para esa fecha.',
+    ORDER_NOT_FOUND: 'Ese pedido ya no existe.',
+    INVALID_STATUS_TRANSITION: 'Ese cambio de estado no está permitido.',
+    CAPACITY_BELOW_CURRENT: 'La capacidad no puede ser menor que los pedidos actuales de la franja.',
+    SLOT_NOT_FOUND: 'Esa franja de recogida ya no existe.',
+    DUPLICATE_PRODUCT: 'Hay un producto repetido en el menú.',
+    PRODUCT_NOT_FOUND: 'Uno de los productos del menú ya no existe.',
+    VALIDATION_ERROR: 'Revisa los datos e inténtalo de nuevo.',
+    UNAUTHORIZED: 'Tu sesión expiró. Inicia sesión de nuevo.',
+    FORBIDDEN: 'Esta cuenta no tiene acceso al panel.',
+    RATE_LIMITED: 'Demasiadas solicitudes. Espera un momento.',
+  };
+
+  function adminErrorMessage(err, fallback) {
+    if (!(err instanceof ApiError)) return 'No pudimos conectar con el servidor. Revisa tu conexión.';
+    if (err.status === 0) return 'No pudimos conectar con el servidor. Revisa tu conexión.';
+    if (err.status >= 500) return 'El servidor falló. Inténtalo de nuevo en un momento.';
+    return ADMIN_ERRORS[err.code] || err.message || fallback || 'No se pudo completar la acción.';
   }
 
-  function renderPanelStats(list) {
+  function hidePanelFeedback(el) {
+    if (!el) return;
+    el.classList.add('d-none');
+    el.classList.remove('d-block');
+    el.innerHTML = '';
+  }
+
+  function setPanelFeedback(el, message, retry) {
+    if (!el) return;
+    el.innerHTML = '';
+    const text = document.createElement('span');
+    text.textContent = message;
+    el.appendChild(text);
+    if (retry) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm btn-link p-0 ms-2 align-baseline';
+      btn.dataset.retry = retry;
+      btn.textContent = 'Reintentar';
+      el.appendChild(btn);
+    }
+    el.classList.remove('d-none');
+    el.classList.add('d-block');
+  }
+
+  const shortUuid = (id) => String(id || '').slice(0, 8);
+
+  function formatClockTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('es-MX', {
+      timeZone: 'America/Mexico_City',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(d);
+  }
+
+  function renderPanel() {
+    const input = $('#panelDateInput');
+    if (input && input.value !== state.panel.date) input.value = state.panel.date;
+    const dateLabel = $('#panelDate');
+    if (dateLabel) {
+      const prefix = state.panel.date === todayISO() ? 'Hoy · ' : '';
+      dateLabel.textContent = prefix + formatLongDate(state.panel.date);
+    }
+    renderPanelStats();
+    renderOrders();
+    renderPanelMenu();
+    renderSlots();
+  }
+
+  function changePanelDate(date) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return;
+    state.panel.date = date;
+    state.panel.orders = { status: 'IDLE', items: [], totalItems: 0, error: null };
+    state.panel.menu = { status: 'IDLE', data: null, missing: false, error: null };
+    state.panel.slots = { status: 'IDLE', items: [], error: null };
+    hidePanelFeedback($('#ordersFeedback'));
+    hidePanelFeedback($('#menuFeedback'));
+    hidePanelFeedback($('#slotFeedback'));
+    renderPanel();
+    loadPanelOrders();
+    loadPanelMenu();
+    loadPanelSlots();
+  }
+
+  /* ----- Pedidos ----- */
+
+  function renderPanelStats() {
     const host = $('#panelStats');
     if (!host) return;
 
-    const counts = { pendiente: 0, listo: 0, entregado: 0 };
-    list.forEach((o) => { if (counts[o.status] != null) counts[o.status] += 1; });
+    const ordersState = state.panel.orders;
+    const ready = ordersState.status === 'SUCCESS';
+    const items = ready ? ordersState.items : [];
+    let pending = 0;
+    let readyCount = 0;
+    let delivered = 0;
+
+    items.forEach((o) => {
+      if (o.status === 'PENDING' || o.status === 'PREPARING') pending += 1;
+      else if (o.status === 'READY' || o.status === 'PAID') readyCount += 1;
+      else if (o.status === 'DELIVERED') delivered += 1;
+    });
 
     const cards = [
-      ['Pedidos hoy', list.length],
-      ['Pendientes', counts.pendiente],
-      ['Listos', counts.listo],
-      ['Entregados', counts.entregado]
+      ['Pedidos', ready ? ordersState.totalItems : '—'],
+      ['Pendientes', ready ? pending : '—'],
+      ['Listos', ready ? readyCount : '—'],
+      ['Entregados', ready ? delivered : '—'],
     ];
 
     host.innerHTML = cards.map(([label, value]) => `
@@ -1486,104 +1796,450 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
   }
 
   function orderRow(o) {
-    const items = (o.items || []).map((i) => `${i.qty} × ${esc(i.name)}`).join(' · ');
-    const id = `status-${o.code}`;
+    const publicId = o.order_public_id;
+    const shortId = shortUuid(publicId);
+    const email = (o.customer && o.customer.email) || 'Cliente';
+    const pickup = shortTime(o.slot && o.slot.time);
+    const created = formatClockTime(o.created_at);
+    const statusLabel = ORDER_STATUS_LABELS[o.status] || o.status;
+    const transitions = ORDER_TRANSITIONS[o.status] || [];
+
+    let control;
+    if (transitions.length) {
+      control = `
+        <label class="visually-hidden" for="status-${esc(publicId)}">Estado del pedido ${esc(shortId)}</label>
+        <select class="form-select form-select-sm status-select" id="status-${esc(publicId)}" data-order-status="${esc(publicId)}">
+          <option value="" selected>${esc(statusLabel)}</option>
+          ${transitions.map((next) => `
+            <option value="${next}">${esc(next === 'CANCELLED' ? 'Cancelar pedido' : (ORDER_STATUS_LABELS[next] || next))}</option>
+          `).join('')}
+        </select>`;
+    } else {
+      control = `<span class="pill order-status-pill" data-status="${esc(o.status)}">${esc(statusLabel)}</span>`;
+    }
 
     return `
       <div class="order-row" data-status="${esc(o.status)}">
         <div class="order-main">
           <div class="d-flex flex-wrap align-items-center gap-2">
-            <span class="pill">${esc(o.code)}</span>
-            <strong>${esc(o.customer)}</strong>
-            <span class="pill">Recogida</span>
+            <span class="pill" title="${esc(publicId)}">#${esc(shortId)}</span>
+            <strong>${esc(email)}</strong>
           </div>
-          <div class="small text-muted mt-1">${items}</div>
+          <div class="small text-muted mt-1">
+            Recogida ${esc(pickup)}${created ? ` · Creado ${esc(created)}` : ''}
+          </div>
         </div>
         <div class="order-side">
           <span class="order-total">${formatMoney(o.total)}</span>
-          <label class="visually-hidden" for="${id}">Estado del pedido ${esc(o.code)}</label>
-          <select class="form-select form-select-sm status-select" id="${id}" data-order-status="${esc(o.code)}">
-            ${Object.keys(STATUS_LABELS).map((value) => `
-              <option value="${value}"${o.status === value ? ' selected' : ''}>${STATUS_LABELS[value]}</option>
-            `).join('')}
-          </select>
+          ${control}
         </div>
       </div>`;
   }
 
-  function renderOrders(list) {
+  function renderOrders() {
     const host = $('#ordersList');
-    if (!host) return;
-
-    const sorted = [...list].sort((a, b) => String(a.time).localeCompare(String(b.time)));
     const count = $('#ordersCount');
-    if (count) count.textContent = `${sorted.length} pedido${sorted.length === 1 ? '' : 's'}`;
+    const ordersState = state.panel.orders;
 
-    if (!sorted.length) {
-      host.innerHTML = '<p class="small text-muted mb-0">No hay pedidos para hoy.</p>';
+    if (ordersState.status === 'IDLE' || ordersState.status === 'LOADING') {
+      if (count) count.textContent = 'Cargando…';
+      if (host) host.innerHTML = '<p class="small text-muted mb-0">Cargando pedidos…</p>';
       return;
     }
 
-    const groups = new Map();
-    sorted.forEach((o) => {
-      const hour = String(o.time || '00:00').slice(0, 2) + ':00';
-      if (!groups.has(hour)) groups.set(hour, []);
-      groups.get(hour).push(o);
+    if (ordersState.status === 'ERROR') {
+      if (count) count.textContent = '—';
+      if (host) host.innerHTML = '';
+      setPanelFeedback($('#ordersFeedback'), ordersState.error || 'No pudimos cargar los pedidos.', 'orders');
+      return;
+    }
+
+    const items = ordersState.items || [];
+    if (count) count.textContent = `${ordersState.totalItems} pedido${ordersState.totalItems === 1 ? '' : 's'}`;
+    if (!host) return;
+
+    if (!items.length) {
+      host.innerHTML = '<p class="small text-muted mb-0">No hay pedidos para esta fecha.</p>';
+      return;
+    }
+
+    host.innerHTML = items.map(orderRow).join('');
+  }
+
+  async function loadPanelOrders() {
+    const date = state.panel.date;
+    hidePanelFeedback($('#ordersFeedback'));
+    state.panel.orders = { status: 'LOADING', items: [], totalItems: 0, error: null };
+    renderOrders();
+    renderPanelStats();
+
+    try {
+      const data = await api.adminGetOrders({ date, page: 1, pageSize: 100 });
+      if (state.panel.date !== date) return;
+      const items = Array.isArray(data && data.items) ? data.items : [];
+      const total = data && data.total_items != null ? Number(data.total_items) : items.length;
+      state.panel.orders = { status: 'SUCCESS', items, totalItems: total, error: null };
+    } catch (err) {
+      if (state.panel.date !== date) return;
+      state.panel.orders = {
+        status: 'ERROR',
+        items: [],
+        totalItems: 0,
+        error: adminErrorMessage(err, 'No pudimos cargar los pedidos.'),
+      };
+    }
+
+    renderOrders();
+    renderPanelStats();
+  }
+
+  async function updateOrderStatus(publicId, nextStatus, selectEl) {
+    if (selectEl) selectEl.disabled = true;
+    hidePanelFeedback($('#ordersFeedback'));
+
+    try {
+      await api.adminUpdateOrderStatus(publicId, nextStatus);
+      const order = state.panel.orders.items.find((o) => o.order_public_id === publicId);
+      if (order) order.status = nextStatus;
+      renderOrders();
+      renderPanelStats();
+      if (nextStatus === 'CANCELLED') {
+        loadPanelSlots();
+        reloadPublicSlots();
+      }
+    } catch (err) {
+      if (selectEl && selectEl.isConnected) {
+        selectEl.disabled = false;
+        selectEl.value = '';
+      }
+      setPanelFeedback($('#ordersFeedback'), adminErrorMessage(err, 'No pudimos actualizar el estado.'), null);
+    }
+  }
+
+  /* ----- Menú del día ----- */
+
+  function renderPanelMenu() {
+    const host = $('#menuEditor');
+    const publishedPill = $('#menuPublishedLabel');
+    const menu = state.panel.menu;
+
+    if (publishedPill) {
+      if (menu.status === 'SUCCESS' && menu.data) {
+        publishedPill.textContent = menu.data.is_published ? 'Publicado' : 'Borrador';
+      } else if (menu.status === 'MISSING') {
+        publishedPill.textContent = 'Sin menú';
+      } else if (menu.status === 'IDLE' || menu.status === 'LOADING') {
+        publishedPill.textContent = 'Cargando…';
+      } else {
+        publishedPill.textContent = '—';
+      }
+    }
+
+    if (menu.status === 'ERROR') {
+      setPanelFeedback($('#menuFeedback'), menu.error || 'No pudimos cargar el menú.', 'menu');
+    }
+    if (!host) return;
+
+    if (menu.status === 'IDLE' || menu.status === 'LOADING') {
+      host.innerHTML = '<p class="small text-muted mb-0">Cargando menú…</p>';
+      return;
+    }
+    if (menu.status === 'ERROR') {
+      host.innerHTML = '';
+      return;
+    }
+
+    const data = menu.status === 'SUCCESS' ? menu.data : null;
+    const missing = menu.status === 'MISSING' || !data;
+    const menuItems = data && Array.isArray(data.items) ? data.items : [];
+    const byId = new Map(menuItems.map((item) => [Number(item.product_id), item]));
+    const ids = [];
+    state.catalog.forEach((_, id) => ids.push(Number(id)));
+    menuItems.forEach((item) => {
+      const id = Number(item.product_id);
+      if (!ids.includes(id)) ids.push(id);
     });
 
-    host.innerHTML = Array.from(groups.entries()).map(([hour, items]) => {
-      const h = Number(hour.slice(0, 2));
+    if (!ids.length) {
+      host.innerHTML = `
+        <p class="small text-muted mb-0">
+          No hay menú para esta fecha y aún no se ha cargado el catálogo de productos.
+          <button type="button" class="btn btn-sm btn-link p-0 ms-1 align-baseline" data-retry="catalog">Reintentar</button>
+        </p>`;
+      return;
+    }
+
+    const isPublished = missing ? true : !!data.is_published;
+    const rows = ids.map((id) => {
+      const item = byId.get(id);
+      const cat = state.catalog.get(id);
+      const name = (item && item.name) || (cat && cat.name) || `Producto ${id}`;
+      const basePrice = item ? Number(item.base_price) : (cat ? Number(cat.base_price) : 0);
+      const included = !!item;
+      const stock = item && item.stock_limit != null ? item.stock_limit : 10;
+      const override = item && item.price_override != null ? item.price_override : '';
       return `
-        <div class="hour-group">
-          <div class="hour-head">
-            <span>${hour} – ${pad(h + 1)}:00</span>
-            <span>${items.length} pedido${items.length === 1 ? '' : 's'}</span>
+        <div class="menu-row" data-product-id="${esc(id)}">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="menu-inc-${esc(id)}" data-menu-include${included ? ' checked' : ''}>
+            <label class="form-check-label" for="menu-inc-${esc(id)}">
+              <strong>${esc(name)}</strong>
+              <span class="small text-muted d-block">Base: ${formatMoney(basePrice)}</span>
+            </label>
           </div>
-          ${items.map(orderRow).join('')}
+          <div class="menu-fields">
+            <div>
+              <label class="visually-hidden" for="menu-stock-${esc(id)}">Stock de ${esc(name)}</label>
+              <input class="form-control form-control-sm" type="number" min="0" step="1"
+                     id="menu-stock-${esc(id)}" data-menu-stock value="${esc(stock)}" placeholder="Stock" title="Stock máximo">
+            </div>
+            <div>
+              <label class="visually-hidden" for="menu-price-${esc(id)}">Precio del día de ${esc(name)}</label>
+              <input class="form-control form-control-sm" type="number" min="0.01" step="0.01"
+                     id="menu-price-${esc(id)}" data-menu-price value="${esc(override)}" placeholder="Precio base" title="Precio del día (opcional)">
+            </div>
+          </div>
         </div>`;
     }).join('');
+
+    host.innerHTML = `
+      ${missing ? '<p class="small text-muted">No existe menú para esta fecha. Selecciona productos y guarda para crearlo.</p>' : ''}
+      <div class="menu-rows">${rows}</div>
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mt-3">
+        <div class="form-check form-switch mb-0">
+          <input class="form-check-input" type="checkbox" role="switch" id="menuPublished"${isPublished ? ' checked' : ''}>
+          <label class="form-check-label small" for="menuPublished" id="menuPublishedText">${isPublished ? 'Publicado' : 'Borrador'}</label>
+        </div>
+        <button type="button" class="btn btn-caretto btn-sm" id="saveMenuBtn">Guardar menú</button>
+      </div>`;
   }
 
-  function renderPanelProducts() {
-    const host = $('#panelProducts');
-    if (!host) return;
+  async function loadPanelMenu() {
+    const date = state.panel.date;
+    hidePanelFeedback($('#menuFeedback'));
+    state.panel.menu = { status: 'LOADING', data: null, missing: false, error: null };
+    renderPanelMenu();
 
-    host.innerHTML = PRODUCTS.map((p) => {
-      const active = isActive(p.id);
-      return `
-        <div class="panel-product">
-          <div>
-            <strong class="d-block">${esc(p.name)}</strong>
-            <span class="small text-muted">${p.group === 'fijo' ? 'Fijo' : 'Del día'} · ${formatMoney(p.price)}</span>
-          </div>
-          <div class="form-check form-switch mb-0">
-            <input class="form-check-input" type="checkbox" role="switch" id="switch-${p.id}" data-product-toggle="${p.id}"${active ? ' checked' : ''}>
-            <label class="form-check-label small" for="switch-${p.id}">${active ? 'Activo' : 'Inactivo'}</label>
-          </div>
-        </div>`;
-    }).join('');
+    try {
+      const data = await api.adminGetMenu(date);
+      if (state.panel.date !== date) return;
+      rememberCatalog(data && data.items);
+      state.panel.menu = { status: 'SUCCESS', data, missing: false, error: null };
+    } catch (err) {
+      if (state.panel.date !== date) return;
+      if (err instanceof ApiError && err.status === 404 && err.code === 'MENU_NOT_FOUND') {
+        state.panel.menu = { status: 'MISSING', data: null, missing: true, error: null };
+      } else {
+        state.panel.menu = {
+          status: 'ERROR',
+          data: null,
+          missing: false,
+          error: adminErrorMessage(err, 'No pudimos cargar el menú.'),
+        };
+      }
+    }
+
+    renderPanelMenu();
   }
 
-  function renderSlotGrid() {
-    const host = $('#slotGrid');
-    if (!host) return;
+  async function savePanelMenu() {
+    const date = state.panel.date;
+    const rows = $$('#menuEditor .menu-row');
+    const items = [];
 
-    host.innerHTML = SLOTS.map((slot) => {
-      const blocked = state.blocked.has(slot);
-      return `<button type="button" class="slot-btn${blocked ? ' is-blocked' : ''}" data-slot="${slot}" aria-pressed="${blocked}" aria-label="${blocked ? 'Desbloquear' : 'Bloquear'} ${slot}">${slot}</button>`;
-    }).join('');
+    for (const row of rows) {
+      const include = row.querySelector('[data-menu-include]');
+      if (!include || !include.checked) continue;
 
+      const productId = Number(row.dataset.productId);
+      const stockEl = row.querySelector('[data-menu-stock]');
+      const priceEl = row.querySelector('[data-menu-price]');
+      const stockRaw = String((stockEl && stockEl.value) || '').trim();
+      const stock = Number(stockRaw);
+      if (!stockRaw || !Number.isInteger(stock) || stock < 0) {
+        setPanelFeedback($('#menuFeedback'), 'Revisa el stock: debe ser un entero mayor o igual a 0.', null);
+        if (stockEl) stockEl.focus();
+        return;
+      }
+
+      let priceOverride = null;
+      const priceRaw = String((priceEl && priceEl.value) || '').trim();
+      if (priceRaw !== '') {
+        const price = Number(priceRaw);
+        if (!Number.isFinite(price) || price <= 0) {
+          setPanelFeedback($('#menuFeedback'), 'Revisa el precio del día: debe ser mayor a 0.', null);
+          if (priceEl) priceEl.focus();
+          return;
+        }
+        priceOverride = Number(price.toFixed(2));
+      }
+
+      items.push({ product_id: productId, stock_limit: stock, price_override: priceOverride });
+    }
+
+    const publishedEl = $('#menuPublished');
+    const isPublished = !!(publishedEl && publishedEl.checked);
+    const btn = $('#saveMenuBtn');
+
+    hidePanelFeedback($('#menuFeedback'));
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Guardando…';
+    }
+
+    try {
+      const data = await api.adminReplaceMenu(date, { is_published: isPublished, items });
+      if (state.panel.date !== date) return;
+      rememberCatalog(data && data.items);
+      state.panel.menu = { status: 'SUCCESS', data, missing: false, error: null };
+      renderPanelMenu();
+      reloadPublicData();
+    } catch (err) {
+      if (state.panel.date !== date) return;
+      setPanelFeedback($('#menuFeedback'), adminErrorMessage(err, 'No pudimos guardar el menú.'), null);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Guardar menú';
+      }
+    }
+  }
+
+  /* ----- Horarios de recogida ----- */
+
+  function slotRow(s) {
+    const id = Number(s.slot_id);
+    const time = shortTime(s.time);
+    const blocked = !!s.is_blocked;
+    const current = Number(s.current_orders || 0);
+    const max = Number(s.max_capacity || 0);
+
+    return `
+      <div class="slot-row${blocked ? ' is-blocked' : ''}" data-slot-id="${esc(id)}">
+        <div class="slot-row-main">
+          <strong>${esc(time)}</strong>
+          <span class="small text-muted">${current} / ${max} pedidos</span>
+          ${blocked ? '<span class="pill">Bloqueado</span>' : ''}
+        </div>
+        <div class="slot-row-actions">
+          <label class="visually-hidden" for="slot-cap-${esc(id)}">Capacidad de ${esc(time)}</label>
+          <input class="form-control form-control-sm slot-capacity" type="number" min="0" step="1"
+                 id="slot-cap-${esc(id)}" data-slot-capacity="${esc(id)}" value="${esc(max)}">
+          <button type="button" class="btn btn-sm ${blocked ? 'btn-caretto' : 'btn-caretto-outline'}"
+                  data-slot-toggle="${esc(id)}">${blocked ? 'Desbloquear' : 'Bloquear'}</button>
+        </div>
+      </div>`;
+  }
+
+  function renderSlots() {
+    const host = $('#slotList');
     const summary = $('#slotSummary');
-    if (summary) summary.textContent = `${state.blocked.size} de ${SLOTS.length} franjas bloqueadas.`;
+    const resetBtn = $('#resetSlots');
+    const slotsState = state.panel.slots;
+
+    if (slotsState.status === 'IDLE' || slotsState.status === 'LOADING') {
+      if (host) host.innerHTML = '<p class="small text-muted mb-0">Cargando horarios…</p>';
+      if (summary) summary.textContent = '';
+      if (resetBtn) resetBtn.disabled = true;
+      return;
+    }
+
+    if (slotsState.status === 'ERROR') {
+      if (host) host.innerHTML = '';
+      if (summary) summary.textContent = '';
+      if (resetBtn) resetBtn.disabled = true;
+      setPanelFeedback($('#slotFeedback'), slotsState.error || 'No pudimos cargar los horarios.', 'slots');
+      return;
+    }
+
+    const items = slotsState.items || [];
+    if (host) {
+      host.innerHTML = items.length
+        ? items.map(slotRow).join('')
+        : '<p class="small text-muted mb-0">No hay horarios de recogida para esta fecha.</p>';
+    }
+
+    const blocked = items.filter((s) => s.is_blocked).length;
+    if (summary) {
+      summary.textContent = `${blocked} de ${items.length} ${items.length === 1 ? 'franja bloqueada' : 'franjas bloqueadas'}.`;
+    }
+    if (resetBtn) resetBtn.disabled = blocked === 0;
   }
 
-  function toggleSlot(slot) {
-    if (state.blocked.has(slot)) state.blocked.delete(slot);
-    else state.blocked.add(slot);
-    saveJSON(LS.blocked, Array.from(state.blocked));
-    renderSlotGrid();
-    refreshPickupOptions();
-    refreshCustomTimeOptions();
+  async function loadPanelSlots() {
+    const date = state.panel.date;
+    hidePanelFeedback($('#slotFeedback'));
+    state.panel.slots = { status: 'LOADING', items: [], error: null };
+    renderSlots();
+
+    try {
+      const data = await api.adminGetPickupSlots(date);
+      if (state.panel.date !== date) return;
+      state.panel.slots = { status: 'SUCCESS', items: Array.isArray(data) ? data : [], error: null };
+    } catch (err) {
+      if (state.panel.date !== date) return;
+      state.panel.slots = {
+        status: 'ERROR',
+        items: [],
+        error: adminErrorMessage(err, 'No pudimos cargar los horarios.'),
+      };
+    }
+
+    renderSlots();
+  }
+
+  function reloadPublicSlots() {
+    state.slotsState = 'IDLE';
+    loadSlots();
+  }
+
+  async function updatePanelSlot(slotId, patch) {
+    const id = Number(slotId);
+    const row = $(`.slot-row[data-slot-id="${id}"]`);
+    if (row) row.querySelectorAll('input, button').forEach((el) => { el.disabled = true; });
+    hidePanelFeedback($('#slotFeedback'));
+
+    try {
+      const updated = await api.adminUpdatePickupSlot(slotId, patch);
+      const idx = state.panel.slots.items.findIndex((s) => Number(s.slot_id) === id);
+      if (idx >= 0) {
+        const current = state.panel.slots.items[idx];
+        state.panel.slots.items[idx] = updated && updated.slot_id != null
+          ? updated
+          : { ...current, ...patch };
+      }
+      renderSlots();
+      reloadPublicSlots();
+    } catch (err) {
+      renderSlots();
+      setPanelFeedback($('#slotFeedback'), adminErrorMessage(err, 'No pudimos actualizar la franja.'), 'slots');
+    }
+  }
+
+  function togglePanelSlot(slotId) {
+    const slot = state.panel.slots.items.find((s) => Number(s.slot_id) === Number(slotId));
+    if (!slot) return;
+    updatePanelSlot(slotId, { is_blocked: !slot.is_blocked });
+  }
+
+  async function unlockAllSlots() {
+    const blocked = state.panel.slots.items.filter((s) => s.is_blocked);
+    if (!blocked.length) return;
+
+    const resetBtn = $('#resetSlots');
+    if (resetBtn) resetBtn.disabled = true;
+    hidePanelFeedback($('#slotFeedback'));
+
+    try {
+      for (const slot of blocked) {
+        await api.adminUpdatePickupSlot(slot.slot_id, { is_blocked: false });
+      }
+      await loadPanelSlots();
+      reloadPublicSlots();
+    } catch (err) {
+      await loadPanelSlots();
+      setPanelFeedback($('#slotFeedback'), adminErrorMessage(err, 'No pudimos desbloquear todas las franjas.'), 'slots');
+    }
   }
 
   /* ===================== Rutas ===================== */
@@ -1619,7 +2275,15 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     if (route === 'inicio') renderHomeMenu();
     if (route === 'pedido') { renderProducts(); renderCart(); refreshPickupOptions(); }
     if (route === 'confirmacion') renderConfirmation();
-    if (route === 'panel') renderPanel();
+    if (route === 'panel') {
+      renderPanel();
+      // Si el servidor aún está despertando (E6-05), onServerReady() carga el panel.
+      if (state.server.status === 'READY') {
+        loadPanelOrders();
+        loadPanelMenu();
+        loadPanelSlots();
+      }
+    }
 
     const nav = $('#mainNav');
     if (nav && nav.classList.contains('show') && window.bootstrap) {
@@ -1662,6 +2326,12 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
         return;
       }
 
+      const retryServer = event.target.closest('#serverRetryBtn');
+      if (retryServer) {
+        waitForServer({ manual: true });
+        return;
+      }
+
       const retrySlots = event.target.closest('#retrySlots');
       if (retrySlots) {
         event.preventDefault();
@@ -1684,8 +2354,29 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
         return;
       }
 
-      const slot = event.target.closest('[data-slot]');
-      if (slot) toggleSlot(slot.dataset.slot);
+      const retry = event.target.closest('[data-retry]');
+      if (retry) {
+        if (state.server.status !== 'READY') { waitForServer({ manual: true }); return; }
+        const kind = retry.dataset.retry;
+        if (kind === 'orders') loadPanelOrders();
+        else if (kind === 'menu') loadPanelMenu();
+        else if (kind === 'slots') loadPanelSlots();
+        else if (kind === 'catalog') {
+          state.menuState = 'IDLE';
+          loadMenu();
+          loadPanelMenu();
+        }
+        return;
+      }
+
+      const saveMenu = event.target.closest('#saveMenuBtn');
+      if (saveMenu) { savePanelMenu(); return; }
+
+      const slotToggle = event.target.closest('[data-slot-toggle]');
+      if (slotToggle) { togglePanelSlot(slotToggle.dataset.slotToggle); return; }
+
+      const resetSlots = event.target.closest('#resetSlots');
+      if (resetSlots) { unlockAllSlots(); return; }
     });
 
     document.addEventListener('input', (event) => {
@@ -1704,36 +2395,65 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
         target.classList.remove('is-invalid');
       }
 
-      const status = target.closest('[data-order-status]');
-      if (status) {
-        const store = ordersStore();
-        const order = store.list.find((o) => o.code === status.dataset.orderStatus);
-        if (order) {
-          order.status = status.value;
-          saveJSON(LS.orders, store);
-          const row = status.closest('.order-row');
-          if (row) row.dataset.status = status.value;
-          renderPanelStats(store.list);
-        }
+      if (target.matches('#panelDateInput')) {
+        changePanelDate(target.value);
         return;
       }
 
-      const toggle = target.closest('[data-product-toggle]');
-      if (toggle) {
-        const id = toggle.dataset.productToggle;
-        state.availability[id] = toggle.checked;
-        saveJSON(LS.availability, state.availability);
-
-        if (!toggle.checked && state.cart[id]) {
-          delete state.cart[id];
-          persistCart();
-          renderCart();
+      const status = target.closest('[data-order-status]');
+      if (status) {
+        const publicId = status.dataset.orderStatus;
+        const nextStatus = status.value;
+        if (!nextStatus) return;
+        const order = state.panel.orders.items.find((o) => o.order_public_id === publicId);
+        if (!order) return;
+        if (nextStatus === 'CANCELLED') {
+          const ok = window.confirm('¿Cancelar este pedido? Se liberará su cupo en el horario.');
+          if (!ok) {
+            status.value = '';
+            return;
+          }
         }
-
-        renderProducts();
-        renderHomeMenu();
-        renderPanelProducts();
+        updateOrderStatus(publicId, nextStatus, status);
+        return;
       }
+
+      const published = target.closest('#menuPublished');
+      if (published) {
+        const text = published.checked ? 'Publicado' : 'Borrador';
+        const label = $('#menuPublishedText');
+        if (label) label.textContent = text;
+        const pill = $('#menuPublishedLabel');
+        if (pill) pill.textContent = text;
+        return;
+      }
+
+      const capacity = target.closest('[data-slot-capacity]');
+      if (capacity) {
+        const slotId = Number(capacity.dataset.slotCapacity);
+        const slot = state.panel.slots.items.find((s) => Number(s.slot_id) === slotId);
+        if (!slot) return;
+        const raw = String(capacity.value || '').trim();
+        const value = Number(raw);
+        if (!raw || !Number.isInteger(value) || value < 0) {
+          capacity.value = slot.max_capacity;
+          setPanelFeedback($('#slotFeedback'), 'La capacidad debe ser un número entero mayor o igual a 0.', null);
+          return;
+        }
+        if (value === Number(slot.max_capacity)) return;
+        updatePanelSlot(slotId, { max_capacity: value });
+      }
+    });
+
+    window.addEventListener('caretto:customer-session-expired', () => {
+      const emailEl = $('#orderEmail');
+      resetOtpUi();
+      const email = ((emailEl && emailEl.value) || '').trim();
+      if (validEmail(email)) {
+        const status = $('#otpStatus');
+        if (status) status.textContent = 'Tu verificación expiró. Solicita un nuevo código.';
+      }
+      syncOtpVisibility();
     });
 
     const checkoutBtn = $('#checkoutBtn');
@@ -1774,18 +2494,6 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
       radio.addEventListener('change', syncCustomDelivery);
     });
 
-    const resetSlots = $('#resetSlots');
-    if (resetSlots) {
-      resetSlots.addEventListener('click', () => {
-        state.blocked.clear();
-        saveJSON(LS.blocked, []);
-        renderSlotGrid();
-        refreshPickupOptions();
-        refreshCustomTimeOptions();
-      });
-    }
-
-
     const logout = $('#logoutBtn');
     if (logout) {
       logout.addEventListener('click', () => window.CarettoAuth?.logout());
@@ -1796,10 +2504,25 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
 
   /* ===================== Cotización (Formspree) ===================== */
 
+  // Formspree real: https://formspree.io/f/<ID>. TU_ID_AQUI es el placeholder
+  // que viene en index.html hasta que el cliente entregue su ID.
+  function formspreeActionValid(action) {
+    try {
+      const url = new URL(action, window.location.href);
+      if (url.protocol !== 'https:' || url.hostname !== 'formspree.io') return false;
+      const match = url.pathname.match(/^\/f\/([^/]+)\/?$/);
+      if (!match) return false;
+      const id = match[1];
+      return id !== 'TU_ID_AQUI' && /^[A-Za-z0-9_-]{4,}$/.test(id);
+    } catch (err) {
+      return false;
+    }
+  }
+
   /**
    * Modal del footer: envía el formulario a Formspree sin recargar la
-   * página. Si Formspree no está configurado (TU_ID_AQUI) o la red
-   * falla, se muestra el mensaje de error en rojo.
+   * página. Si Formspree no está configurado (TU_ID_AQUI) no se envía
+   * nada; si la red falla, se muestra el mensaje de error en rojo.
    */
   function initCotizacion() {
     const form = document.getElementById('formCotizacion');
@@ -1827,6 +2550,12 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
+
+      if (!formspreeActionValid(form.action)) {
+        setFeedback('El formulario de cotización aún no está configurado. Escríbenos a contacto@caretto.com.', 'text-danger');
+        return;
+      }
+
       if (!form.reportValidity()) return;
 
       if (cierreProgramado) {
@@ -1885,9 +2614,9 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
     initCotizacion();
     bindEvents();
     showRoute();
-    // Datos reales de la API (D3-L1): menú de hoy y franjas de recogida.
-    loadMenu();
-    loadSlots();
+    // E6-05: primero se verifica /health con reintentos; al quedar listo
+    // onServerReady() carga el menú de hoy y las franjas de recogida.
+    waitForServer();
   }
 
   init();

@@ -41,6 +41,16 @@
 
   <main id="main">
 
+    <!-- Aviso de cold start / conexión con el servidor (E6-05) -->
+    <div class="server-banner d-none" id="serverBanner" role="status" aria-live="polite">
+      <div class="container">
+        <div class="server-banner-inner">
+          <span class="server-banner-text" id="serverBannerText"></span>
+          <button type="button" class="btn btn-caretto-outline btn-sm" id="serverRetryBtn">Reintentar</button>
+        </div>
+      </div>
+    </div>
+
     <!-- ============ 1. INICIO ============ -->
     <section class="view" id="view-inicio">
       <section class="season-hero" id="temporada" aria-label="Temporada de diciembre">
@@ -192,7 +202,7 @@
                   <label for="orderEmail" class="form-label">Correo electrónico <span class="text-muted">(obligatorio)</span></label>
                   <input id="orderEmail" class="form-control" type="email" placeholder="tu@correo.com" autocomplete="email" required aria-invalid="false" aria-describedby="orderEmailHelp orderEmailError">
                   <div class="invalid-feedback" id="orderEmailError">Escribe un correo válido.</div>
-                  <div class="form-text" id="orderEmailHelp">Lo usaremos para identificar tu pedido.</div>
+                  <div class="form-text" id="orderEmailHelp">Te enviaremos un código para verificar tu correo antes de confirmar el pedido.</div>
                 </div>
 
                 <div class="mt-3" id="otpBlock" hidden>
@@ -259,7 +269,11 @@
           <div>
             <span class="eyebrow">Uso interno · solo responsable</span>
             <h1 class="h3 mb-1">Panel de tienda</h1>
-            <p class="text-muted small mb-0" id="panelDate"></p>
+            <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+              <label class="small text-muted mb-0" for="panelDateInput">Fecha</label>
+              <input class="form-control form-control-sm panel-date-input" type="date" id="panelDateInput" aria-describedby="panelDate">
+              <p class="text-muted small mb-0" id="panelDate"></p>
+            </div>
           </div>
           <div class="d-flex gap-2">
             <a class="btn btn-caretto-outline btn-sm" href="#inicio">Ver tienda</a>
@@ -271,36 +285,39 @@
 
         <section class="panel mb-4">
           <div class="panel-header d-flex justify-content-between align-items-center">
-            <span>Pedidos de hoy</span>
-            <span class="pill" id="ordersCount">0 pedidos</span>
+            <span>Pedidos del día</span>
+            <span class="pill" id="ordersCount">—</span>
           </div>
-          <div class="panel-body" id="ordersList"></div>
+          <div class="panel-body">
+            <div class="alert alert-danger d-none mb-3" id="ordersFeedback" role="alert"></div>
+            <div id="ordersList"></div>
+          </div>
         </section>
 
-        <div class="row g-4">
-          <div class="col-lg-6">
-            <section class="panel h-100">
-              <div class="panel-header d-flex justify-content-between align-items-center">
-                <span>Productos y disponibilidad</span>
-                <span class="pill">Activar / desactivar</span>
-              </div>
-              <div class="panel-body" id="panelProducts"></div>
-            </section>
+        <section class="panel mb-4">
+          <div class="panel-header d-flex justify-content-between align-items-center">
+            <span>Menú del día</span>
+            <span class="pill" id="menuPublishedLabel">—</span>
           </div>
-          <div class="col-lg-6">
-            <section class="panel h-100">
-              <div class="panel-header d-flex justify-content-between align-items-center">
-                <span>Horarios de recogida</span>
-                <button class="btn btn-caretto-outline btn-sm" type="button" id="resetSlots">Restablecer</button>
-              </div>
-              <div class="panel-body">
-                <p class="small text-muted">Pulsa una franja para bloquearla o desbloquearla. Los cambios se reflejan en el pedido.</p>
-                <div class="slot-grid" id="slotGrid"></div>
-                <p class="form-text mb-0 mt-2" id="slotSummary"></p>
-              </div>
-            </section>
+          <div class="panel-body">
+            <p class="small text-muted">Marca los productos que se venderán esa fecha, ajusta su stock y, si quieres, su precio del día. Guardar reemplaza el menú completo.</p>
+            <div class="alert alert-danger d-none mb-3" id="menuFeedback" role="alert"></div>
+            <div id="menuEditor"></div>
           </div>
-        </div>
+        </section>
+
+        <section class="panel mb-4">
+          <div class="panel-header d-flex justify-content-between align-items-center">
+            <span>Horarios de recogida</span>
+            <button class="btn btn-caretto-outline btn-sm" type="button" id="resetSlots" disabled>Desbloquear todas</button>
+          </div>
+          <div class="panel-body">
+            <p class="small text-muted">Ajusta la capacidad de cada franja o bloquéala. Los cambios se reflejan en el pedido.</p>
+            <div class="alert alert-danger d-none mb-3" id="slotFeedback" role="alert"></div>
+            <div class="slot-list" id="slotList"></div>
+            <p class="form-text mb-0 mt-2" id="slotSummary"></p>
+          </div>
+        </section>
       </div>
     </section>
 
@@ -372,7 +389,10 @@
         </div>
 
         <!--
-          Sustituye TU_ID_AQUI por el ID del formulario de Formspree.
+          FORMSPREE: sustituye TU_ID_AQUI por el ID real del formulario
+          (el que aparece en https://formspree.io/f/<ID>, ej. "xkgwabcd").
+          Mientras siga TU_ID_AQUI, initCotizacion() en js/app.js bloquea
+          el envío y muestra un aviso claro en lugar de mandar el POST.
           El action queda como respaldo por si el JS no carga: el envío
           lo intercepta initCotizacion() en js/app.js.
         -->

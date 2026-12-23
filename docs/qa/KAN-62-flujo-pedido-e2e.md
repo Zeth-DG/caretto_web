@@ -1,5 +1,7 @@
 # Guion E2E Manual — Flujo de Pedido: Happy Path y Errores (KAN-62)
 
+> **Nota (22 dic 2026) — documento histórico.** Los flujos de este archivo se consolidaron y actualizaron en **`docs/GUIA_PRUEBAS_MANUALES.md`** (modos mock/backend, cold start, Formspree, cliente OTP, panel admin con JWT y móvil). Si hay diferencias, manda la guía nueva.
+
 ## Precondiciones
 - Aplicación abierta en navegador (`front/index.html` o servidor local) y datos/estado inicial limpio (`localStorage` `caretto.*` limpio o ventana privada).
 - DevTools abierto (`F12`) para revisar consola y almacenamiento si hace falta.

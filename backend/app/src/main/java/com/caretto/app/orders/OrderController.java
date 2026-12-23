@@ -27,9 +27,9 @@ public class OrderController {
     }
 
     /**
-     * Email del usuario de la sesión, o null si la petición llegó anónima.
-     * Mientras no exista login de cliente (OTP, tarea de Vanya) las peticiones
-     * llegan anónimas y el service usa `customer_email` del body.
+     * Email del usuario autenticado en el JWT (AuthUser.getName()).
+     * POST /orders ya exige sesion (SecurityConfig); si el email viniera nulo
+     * el service responde 401 UNAUTHORIZED.
      */
     private static String authenticatedEmail(Authentication authentication) {
         if (authentication == null || !authentication.isAuthenticated()) {

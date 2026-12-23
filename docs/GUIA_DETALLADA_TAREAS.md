@@ -6,7 +6,9 @@
 
 ---
 
-## Estado global (última actualización: 8 dic 2026)
+## Estado global (última actualización: 22 dic 2026)
+
+> **Bloques 1–4 implementados:** backend de auth/OTP y `admin/**` completo (133 tests verdes, H2), checkout del front con OTP obligatorio, panel admin real contra `/admin/**`, cold start E6-05 con `GET /health` + banner + reintentos/backoff, validación de Formspree y configuración de deploy (Dockerfile, `PORT`, guías). El detalle está en las notas "Actualización 22 dic 2026" de `docs/DESGLOSE_ACTIVIDADES_JIRA.md`. Quedan bloqueos externos: ID real de Formspree y deploy/E2E real con credenciales. La tabla de abajo se conserva como histórico del 8 dic.
 
 ### Hecho y verificado
 
@@ -29,7 +31,7 @@
 - **E2-01 … E2-07 (Vanya):** no existe **ningún controlador** `auth` ni `admin` en el backend. Sin OTP no se puede cerrar E4-04 ni E5-01.
 - **E3-03 / E3-04 / E5-04:** sin controladores `admin/**` todavía.
 - **E2E real contra Neon:** la guía está lista (`docs/GUIA_E2E_NEON.md`), pero **falta ejecutarla** con `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` — la corre quien tenga las credenciales.
-- **E6-05:** con `GET /health` ya desbloqueado, falta conectar el reintento de cold start en el front.
+- **E6-05:** HECHO — cold start con `GET /health` en el front, banner, backoff y botón Reintentar (Bloque 4).
 
 ### Fuera de esta fase
 
@@ -360,7 +362,7 @@
 
   El front ramifica **por `code`**, nunca por status. La misma tabla está en `docs/api-design.md`, en `docs/openapi.yaml` y en `tools/dev-server.mjs`.
 
-### E4-04 Integrar checkout front - HECHO (OTP pendiente)
+### E4-04 Integrar checkout front - HECHO
 - **Owner:** Zeth | **Día:** 4
 - **Objetivo:** completar flujo de compra.
 - **Pasos:**
@@ -371,8 +373,7 @@
   5. Mostrar confirmación (id, total, hora pickup).
   6. Manejar errores (OTP inválido, slot no disponible, servidor lento).
 - **Criterio:** flujo E2E manual funciona.
-- **Estado:** HECHO salvo el OTP. `front/js/app.js` arma `{slot_id, customer_name, customer_email, items:[{product_id, quantity}]}`, muestra `Enviando…`, traduce los errores con `ORDER_ERRORS` por `code` y recarga menú/franjas tras un fallo. La sesión vive en `front/js/api/customerSession.js` (`caretto.customer.*`).
-- **Pendiente:** el bloque `#otpBlock` ya está construido y **degrada en `404`** si `/auth/customer/request-code` no existe. Falta verificarlo contra el endpoint real de Vanya (E2-03). No se añadió mock de OTP.
+- **Estado (Bloque 3, 22 dic 2026):** HECHO. `front/js/app.js` exige correo verificado por OTP antes de armar `{slot_id, customer_name, customer_email, items:[{product_id, quantity}]}`; sin token de cliente no llama a `POST /orders`. Muestra `Enviando…`, traduce errores con `ORDER_ERRORS` por `code` (incluye 401 como verificación expirada) y recarga menú/franjas tras un fallo. La sesión de cliente vive en `front/js/api/customerSession.js` (`caretto.customer.*`), separada del token de admin. Cambiar el correo descarta el token (`clearCustomerToken`); un 401 de `/orders` emite `caretto:customer-session-expired` y pide un código nuevo. Se eliminó el fallback a solo correo cuando la API devolvía 404.
 
 ### E4-05 E2E manual pedido
 - **Owner:** Ale | **Día:** 4
@@ -384,7 +385,7 @@
 
 ## E5 · Panel admin
 
-### E5-01 Login admin en front - EN PROCESO (front hecho, backend pendiente)
+### E5-01 Login admin en front - HECHO
 - **Owner:** Lau | **Día:** 2
 - **Objetivo:** acceso real al panel.
 - **Pasos:**
@@ -392,7 +393,7 @@
   2. Guardar estado de sesión (según estrategia).
   3. Redirigir a panel al éxito.
 - **Criterio:** login real funciona.
-- **Estado:** el **front está** (`front/js/views/loginAdmin.js`: spinner `Entrando…`, errores por `role="alert"`, manejo de `401` → `caretto:session-expired`). **No existe `AuthController` en el backend**, así que hoy solo funciona contra el mock. Bloqueado en **E2-01 (Vanya)**.
+- **Estado (Bloque 3, 22 dic 2026):** HECHO extremo a extremo. `front/js/views/loginAdmin.js` llama a `POST /api/v1/auth/admin/login`, valida `user.role === 'ADMIN'`, guarda el token y redirige a `#panel`; `showRoute()` carga el panel real y `loginAdmin.js` confirma la sesión con `GET /auth/me`. Un 401 limpia la sesión y muestra "Tu sesión expiró. Inicia sesión de nuevo." en `#login`.
 
 ### E5-02 Estados de carga/error/sesión - HECHO
 - **Owner:** Lau | **Día:** 2
@@ -401,7 +402,7 @@
 - **Criterio:** usuario entiende qué pasó.
 - **Estado:** HECHO para login (`Entrando…`), checkout (`Enviando…` + `#checkoutError`), menú y franjas (`IDLE/LOADING/SUCCESS/EMPTY/ERROR` con skeleton, error con reintento y estado vacío). El `401` distingue token de admin de token de cliente en `front/js/api/client.js`.
 
-### E5-03 Panel admin menú/horarios
+### E5-03 Panel admin menú/horarios - HECHO (Bloque 3)
 - **Owner:** Lau | **Día:** 3
 - **Objetivo:** operación de menú/franjas.
 - **Pasos:**
@@ -410,23 +411,25 @@
   3. Publicar/guardar.
   4. Bloquear/desbloquear slots.
 - **Criterio:** cambios visibles en público.
+- **Estado (22 dic 2026):** HECHO. El panel carga `GET /admin/menu/{date}` y guarda con `PUT /admin/menu/{date}` (reemplazo completo: incluir producto, `stock_limit`, `price_override`, `is_published`); si la fecha no tiene menú (404 `MENU_NOT_FOUND`) muestra el catálogo conocido para crearlo. Las franjas se cargan con `GET /admin/pickup-slots?date=` y se editan con `PATCH /admin/pickup-slots/{slotId}` (capacidad, bloquear/desbloquear y "Desbloquear todas"). Los cambios recargan menú/slots públicos.
 
-### E5-04 Admin listar pedidos y cambiar estado - PENDIENTE (sin `admin/**`)
+### E5-04 Admin listar pedidos y cambiar estado - HECHO
 - **Owner:** Vanya | **Día:** 5
 - **Objetivo:** gestión operativa.
-- **Estado:** no existe controlador admin. `docs/openapi.yaml` ya documenta `GET /admin/orders` y `PATCH /admin/orders/{publicId}/status`, incluida la tabla de transiciones (`INVALID_STATUS_TRANSITION` → `409`).
+- **Estado (22 dic 2026):** backend implementado en el Bloque 2 (`com.caretto.app.admin.AdminOrderController/Service`): `GET /api/v1/admin/orders?date=&status=&page=&page_size=` (paginado 1-based, máx. 100) y `PATCH /api/v1/admin/orders/{publicId}/status` con transiciones `PENDING→PREPARING|CANCELLED`, `PREPARING→READY|CANCELLED`, `READY→PAID|CANCELLED`, `PAID→DELIVERED`; `DELIVERED`/`CANCELLED` finales. Cancelar libera 1 cupo del slot y el stock asociado. `INVALID_STATUS_TRANSITION` y `CAPACITY_BELOW_CURRENT` responden **400** según `openapi.yaml` (la tabla general menciona 409; inconsistencia documentada).
 - **Pasos:**
   1. `GET /api/v1/admin/orders?date=`.
   2. `PATCH /api/v1/admin/orders/{publicId}/status`.
   3. Validar transiciones mínimas.
-  4. Registrar fecha/actor si hay auditoría simple.
+  4. Registrar fecha/actor si hay auditoría simple. *(No hay auditoría en el MVP.)*
 - **Criterio:** admin cambia estado permitido.
 
-### E5-05 Panel pedidos/estado en front
+### E5-05 Panel pedidos/estado en front - HECHO (Bloque 3)
 - **Owner:** Lau | **Día:** 5
 - **Objetivo:** UI operativa.
 - **Pasos:** listar pedidos, selector/botón de estado, refrescar tras cambio.
 - **Criterio:** flujo usable.
+- **Estado (22 dic 2026):** HECHO. El panel lista los pedidos de la fecha seleccionada (`GET /admin/orders?date=&page=1&page_size=100`), muestra estados en español, selector solo con transiciones permitidas que llama a `PATCH`, confirmación al cancelar y estadísticas Pedidos/Pendientes/Listos/Entregados. Tras cancelar se refrescan franjas y datos públicos. Sin `localStorage` para pedidos.
 
 ### E5-06 Responsive/mobile panel y checkout
 - **Owner:** Lau | **Día:** 5
@@ -465,7 +468,7 @@
 - **Pasos:** componentes/funciones para loading, empty, retry.
 - **Estado:** HECHO — `UIState` (`IDLE/LOADING/SUCCESS/EMPTY/ERROR`) en `front/js/ui/states.js`, helpers `renderLoading()` / `renderError()` / `renderEmpty()` en `front/js/ui/components.js`, estilos skeleton/error/empty en `styles.css` y `front/assets/empty-box.svg` para el estado vacío.
 
-### E6-05 Mitigar cold start
+### E6-05 Mitigar cold start - HECHO
 - **Owner:** Lau | **Día:** 6
 - **Objetivo:** tolerar free tier.
 - **Pasos:**
@@ -474,7 +477,7 @@
   3. Reintentar con backoff (ej. 2s, 4s, 8s, máx N intentos).
   4. Mostrar botón “Reintentar”.
 - **Criterio:** usuario no ve pantalla rota sin explicación.
-- **Estado:** **desbloqueado** — `GET /api/v1/health` ya existe (`common/HealthController.java`) y está en `permitAll`. **Falta el front** (pasos 1–4).
+- **Estado:** HECHO en Bloque 4 — `waitForServer()`/`pingHealth()` en `front/js/app.js` (4 intentos, backoff 2s/4s/8s, timeout 8s por intento, banner global `#serverBanner` con botón Reintentar, sin error definitivo mientras espera). `api.health()` en `client.js` va sin token y no toca sesiones. El mock simula cold start con `MOCK_HEALTH_FAIL_TIMES` y `MOCK_HEALTH_DELAY_MS`. Verificado en Chrome headless (19 checks) y en `docs/GUIA_PRUEBAS_MANUALES.md` §2.
 
 ### E6-06 Pulido visual final
 - **Owner:** Lau | **Día:** 7
@@ -549,9 +552,10 @@
 - **Owner:** Zeth/Vanya
 - **Variables:** DB, profile, secretos, email provider, CORS/origin.
 
-### E8-04 README demo
+### E8-04 README demo - HECHO (sin URL real aún)
 - **Owner:** Zeth/Ale
 - **Debe incluir:** requisitos, comandos local, migraciones/seed, usuarios demo, URL deploy, troubleshooting cold start.
+- **Estado:** `README.md` raíz actualizado con inicio rápido (mock y backend), tests, usuarios demo, Formspree, cold start, licencias y enlace a `docs/GUIA_DEPLOY.md` (Dockerfile + env vars + rewrite del front) y `docs/GUIA_PRUEBAS_MANUALES.md`. Falta la URL del deploy real (bloqueado por credenciales/cuenta).
 
 ### E8-05 Ensayo final demo
 - **Owner:** Todos
@@ -577,11 +581,13 @@
 | Deploy | Zeth | Vanya/Lau |
 
 ## Checklist final
-- [x] Menú público visible. *(contra el mock; falta E2E con credenciales de Neon)*
-- [x] Pedido pickup creado con total correcto. *(contra el mock; falta E2E con credenciales de Neon)*
-- [ ] OTP cliente funcional (híbrido). *(Vanya: E2-03 / E2-04)*
-- [ ] Admin protegido y operativo. *(sin controladores `admin/**` todavía: E3-03, E3-04, E5-04)*
-- [x] Tests críticos verdes. *(**43** en menú/pedidos/franjas/common: E7-03 y E7-04 cerrados)*
-- [ ] Mobile/accesibilidad básica revisada. *(E6-01 / E6-07)*
-- [ ] Demo local/deploy lista. *(E8-01 … E8-05)*
-- [ ] E2E real contra Neon ejecutado. *(guía lista en `docs/GUIA_E2E_NEON.md`; falta correrla con credenciales)*
+- [x] Menú público visible. *(contra el mock y backend local; falta E2E con credenciales de Neon)*
+- [x] Pedido pickup creado con total correcto. *(contra el mock y backend local; falta E2E con credenciales de Neon)*
+- [x] OTP cliente funcional. *(backend Bloque 1 + checkout Bloque 3; probado contra el mock)*
+- [x] Admin protegido y operativo. *(backend Bloque 2 + panel real Bloque 3: E3-03, E3-04, E5-04, E5-05)*
+- [x] Tests críticos verdes. *(**133 tests en 18 clases**, incluido H2 + MockMvc: Bloques 1 y 2)*
+- [ ] Mobile/accesibilidad básica revisada. *(checklist para correr en `docs/GUIA_PRUEBAS_MANUALES.md` §6; E6-01 / E6-07)*
+- [ ] Demo local/deploy lista. *(Bloque 4: cold start E6-05, Formspree validado, Dockerfile/PORT y guías listas; faltan ID real de Formspree y deploy real con credenciales)*
+- [ ] E2E real contra Neon ejecutado. *(guía actualizada en `docs/GUIA_E2E_NEON.md`; falta correrla con credenciales)*
+- [x] Guía de pruebas manuales consolidada. *(`docs/GUIA_PRUEBAS_MANUALES.md`: mock, backend real, cold start, Formspree, panel, sesiones y móvil)*
+- [x] Cold start E6-05 implementado y verificado contra el mock. *(banner, backoff 2/4/8 s, Reintentar; 19 checks Chrome headless + 40 regresión + 66 mock API)*

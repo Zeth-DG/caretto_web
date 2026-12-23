@@ -1,5 +1,7 @@
 # Checklist — Accesibilidad, Mobile y Ajustes Prioritarios en `front/` (KAN-44)
 
+> **Nota (22 dic 2026) — documento histórico.** Los flujos de este archivo se consolidaron y actualizaron en **`docs/GUIA_PRUEBAS_MANUALES.md`** (modos mock/backend, cold start, Formspree, cliente OTP, panel admin con JWT y móvil; revisión rápida en §6). Si hay diferencias, manda la guía nueva.
+
 ## Precondiciones
 - Abrir `front/index.html` (en navegador o con servidor local) con estado limpio (`localStorage` `caretto.*` limpio o ventana privada).
 - Probar en escritorio y en vista móvil con DevTools (`Ctrl + Shift + M`, ej. `375x667` y `390x844`).

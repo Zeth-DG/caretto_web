@@ -3,7 +3,7 @@ const API_URL = '/api/v1';
 
 /**
  * Error de API con los datos que expone el contrato:
- * - status: código HTTP (400, 401, 403, 404, 429, 500...)
+ * - status: código HTTP (400, 401, 403, 404, 409, 429, 500...)
  * - code: código estable de error (ej. SLOT_FULL, INVALID_OTP)
  * - body: JSON completo devuelto por el servidor
  */
@@ -31,17 +31,39 @@ function buildQuery(params = {}) {
     return query ? `?${query}` : '';
 }
 
-async function request(endpoint, { body, headers: extraHeaders, ...options } = {}) {
-    // Token de admin si hay; si no, el del cliente OTP (customerSession.js).
-    // Así POST /orders podrá autenticarse cuando Vanya entregue el login.
+/**
+ * Elige qué sesión viaja en Authorization según el endpoint: los endpoints
+ * de admin usan el token de admin, y los de cliente (POST /orders, OTP) el
+ * token de cliente. Así un navegador con sesión de admin abierta no manda
+ * ese token al crear un pedido como cliente.
+ */
+function authFor(endpoint, tokenRole) {
     const adminToken = localStorage.getItem('token');
     const customerToken = localStorage.getItem('caretto.customer.token');
-    const token = adminToken || customerToken || null;
+
+    let role = tokenRole;
+    if (!role) {
+        if (endpoint.startsWith('/admin') || endpoint === '/auth/me' || endpoint === '/auth/logout') {
+            role = 'admin';
+        } else if (endpoint.startsWith('/orders') || endpoint.startsWith('/auth/customer/')) {
+            role = 'customer';
+        } else {
+            role = adminToken ? 'admin' : 'customer';
+        }
+    }
+
+    // 'public' = endpoint que no debe llevar token ni limpiar sesiones por un 401.
+    const token = role === 'admin' ? adminToken : role === 'customer' ? customerToken : null;
+    return { token: token || null, role, adminToken, customerToken };
+}
+
+async function request(endpoint, { body, headers: extraHeaders, tokenRole, ...options } = {}) {
+    const auth = authFor(endpoint, tokenRole);
 
     const headers = {
         Accept: 'application/json',
         ...(body !== undefined && { 'Content-Type': 'application/json' }),
-        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(auth.token && { Authorization: `Bearer ${auth.token}` }),
         ...extraHeaders,
     };
 
@@ -62,20 +84,20 @@ async function request(endpoint, { body, headers: extraHeaders, ...options } = {
     // throw de abajo corta la ejecución y el evento nunca se dispararía.
     // Se excluyen los flujos de login (admin y OTP de cliente): ahí un 401
     // significa "credenciales incorrectas", no una sesión expirada.
-    // Solo se trata como sesión expirada si el token enviado era el de admin.
     if (response.status === 401) {
         const isLoginAttempt =
             endpoint.startsWith('/auth/admin/login') ||
             endpoint.startsWith('/auth/customer/');
 
-        if (!isLoginAttempt && adminToken && token === adminToken) {
+        if (!isLoginAttempt && auth.role === 'admin' && auth.adminToken) {
             localStorage.removeItem('token');
             sessionStorage.removeItem('caretto.auth.v1');
             sessionStorage.removeItem('caretto.user');
             window.dispatchEvent(new CustomEvent('caretto:session-expired'));
-        } else if (!isLoginAttempt && !adminToken && customerToken) {
-            // Token de cliente vencido: se descarta para reintentar sin él.
+        } else if (!isLoginAttempt && auth.role === 'customer' && auth.customerToken) {
             localStorage.removeItem('caretto.customer.token');
+            localStorage.removeItem('caretto.customer.user');
+            window.dispatchEvent(new CustomEvent('caretto:customer-session-expired'));
         }
     }
 
@@ -91,8 +113,9 @@ async function request(endpoint, { body, headers: extraHeaders, ...options } = {
 }
 
 export const api = {
-    // --- Health ---
-    health: () => request('/health'),
+    // --- Health (cold start E6-05) ---
+    // Sin token: es un endpoint público y no debe afectar sesiones.
+    health: (options = {}) => request('/health', { tokenRole: 'public', ...options }),
 
     // --- Auth ---
     requestCode: (email) =>

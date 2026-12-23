@@ -1,5 +1,7 @@
 package com.caretto.app.config;
 
+import com.caretto.app.security.JwtAuthenticationFilter;
+import com.caretto.app.security.JwtService;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -8,28 +10,38 @@ import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 
 /**
- * Cadena de seguridad mínima (decisión tomada para desbloquear el backend).
+ * Seguridad stateless con JWT (Authorization: Bearer <token>).
  *
- * Estado actual:
- *  - Rutas públicas: health, menú, franjas y auth.
- *  - POST /api/v1/orders queda público de forma TEMPORAL: todavía no existe
- *    login de cliente (OTP/JWT, tarea de Vanya E2-01/E2-03) y el pedido se
- *    identifica con `customer_email` en el body. Cuando exista la sesión,
- *    hay que quitar ese permiso y pasar la ruta a authenticated().
- *  - Todo lo demás (admin, rutas desconocidas) pide autenticación → 401 JSON.
+ * Publicas: health, menu, franjas, request-code, verify-code y login admin.
+ * Protegidas: /auth/me, /auth/logout, POST /orders y cualquier otra ruta.
+ * /api/v1/admin/** exige ROLE_ADMIN (401 sin token, 403 con rol insuficiente).
  *
  * Sin cookies no hay riesgo de CSRF, por lo que queda deshabilitado
- * (decisión documentada en docs/api-design.md).
+ * (decision documentada en docs/api-design.md).
  */
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
+
+    private final JwtService jwtService;
+
+    public SecurityConfig(JwtService jwtService) {
+        this.jwtService = jwtService;
+    }
+
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -41,14 +53,20 @@ public class SecurityConfig {
                         .requestMatchers(
                                 "/api/v1/health",
                                 "/api/v1/menu/**",
-                                "/api/v1/pickup-slots/**",
-                                "/api/v1/auth/**")
+                                "/api/v1/pickup-slots/**")
                         .permitAll()
-                        // TEMPORAL: borrar cuando exista login de cliente (Vanya).
-                        .requestMatchers(HttpMethod.POST, "/api/v1/orders").permitAll()
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/customer/request-code",
+                                "/api/v1/auth/customer/verify-code",
+                                "/api/v1/auth/admin/login")
+                        .permitAll()
+                        .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
-                .exceptionHandling(exceptions ->
-                        exceptions.authenticationEntryPoint(unauthorizedJson()));
+                .addFilterBefore(new JwtAuthenticationFilter(jwtService),
+                        UsernamePasswordAuthenticationFilter.class)
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint(unauthorizedJson())
+                        .accessDeniedHandler(forbiddenJson()));
 
         return http.build();
     }
@@ -58,10 +76,25 @@ public class SecurityConfig {
         return (request, response, authException) -> {
             String path = request.getRequestURI();
             String body = """
-                    {"timestamp":"%s","status":401,"error":"Unauthorized","code":"UNAUTHORIZED","message":"Debes iniciar sesión para acceder a este recurso.","path":"%s"}"""
+                    {"timestamp":"%s","status":401,"error":"Unauthorized","code":"UNAUTHORIZED","message":"Debes iniciar sesi\u00f3n para acceder a este recurso.","path":"%s"}"""
                     .formatted(Instant.now(), path);
 
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+            response.getWriter().write(body);
+        };
+    }
+
+    /** 403 cuando hay sesion valida pero el rol no alcanza. */
+    private static org.springframework.security.web.access.AccessDeniedHandler forbiddenJson() {
+        return (request, response, accessDeniedException) -> {
+            String path = request.getRequestURI();
+            String body = """
+                    {"timestamp":"%s","status":403,"error":"Forbidden","code":"FORBIDDEN","message":"No tienes permiso para acceder a este recurso.","path":"%s"}"""
+                    .formatted(Instant.now(), path);
+
+            response.setStatus(HttpServletResponse.SC_FORBIDDEN);
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
             response.getWriter().write(body);

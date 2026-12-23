@@ -1,27 +1,27 @@
-# Guía E2E contra Neon (manual)
+# Guía E2E contra Neon (API + SQL)
 
-**Propósito:** comprobar que el backend real, contra la base de Neon, se comporta
-igual que el mock y que el contrato (`docs/openapi.yaml`).
+**Propósito:** comprobar que el backend real, contra la base de Neon, cumple el contrato (`docs/openapi.yaml`) en menú, franjas, OTP, pedidos, JWT y `admin/**`.
 
-**Quién la corre:** cualquiera con las credenciales. **Nadie sube credenciales al
-repo** — se usan como variables de entorno, igual que en `docs/GUIA_CORRER_BACKEND.md`.
+**Quién la corre:** cualquiera con credenciales. **Nadie sube credenciales al repo**: se usan variables de entorno (ver `docs/GUIA_CORRER_BACKEND.md`).
 
-**Duración estimada:** 25–40 min.
+**Duración estimada:** 30–45 min.
 
-**Pre-requisito de lectura:** `docs/GUIA_CORRER_BACKEND.md` (cómo levantar la app).
+**Pre-requisito de lectura:** `docs/GUIA_CORRER_BACKEND.md`. Para las pruebas de UI sobre este backend, usa `docs/GUIA_PRUEBAS_MANUALES.md` (modo B).
 
 ---
 
-## 0. Qué se valida hoy y qué no
+## 0. Estado actual del backend
 
-| Flujo | ¿Se puede probar hoy? | Motivo |
+| Flujo | ¿Se prueba aquí? | Notas |
 |---|---|---|
-| Menú público, franjas, creación de pedido, tabla de errores | **Sí** | Endpoints implementados |
-| Login admin, OTP cliente, `/auth/me`, endpoints `admin/**` | **No** | Épico E2 pendiente (Vanya) |
-| `GET /health` | **Sí** | Implementado en esta rama |
+| `GET /health`, `GET /menu/today`, `GET /pickup-slots` | **Sí** | Públicos (`permitAll`) |
+| OTP de cliente, `POST /orders`, `/auth/me`, `/auth/logout` | **Sí** | `POST /orders` exige **JWT de cliente** (`Authorization: Bearer`) |
+| Login admin y `/admin/**` | **Sí** | Exige **JWT con rol `ADMIN`**; sin token → `401`, rol insuficiente → `403` |
+| Migraciones | **V1–V7** | `V7` amplía el hash OTP y añade `attempts`/`created_at` |
 
-> El `POST /api/v1/orders` está en `permitAll` **temporal** hasta que llegue el OTP:
-> el pedido se identifica con `customer_email` en el body. Eso es esperado, no un bug.
+> **Ya no existe el `permitAll` temporal de `POST /orders`.** Si llamas sin token obtienes `401 UNAUTHORIZED` en JSON; es lo esperado.
+>
+> El OTP en dev se imprime en la consola de Spring (`EMAIL_PROVIDER=mock`, `app.email.log-code=true`): busca `[email mock] Codigo OTP para <correo>: <6 dígitos>`. Con `EMAIL_PROVIDER=resend` llega al correo configurado.
 
 ---
 
@@ -35,33 +35,22 @@ En PowerShell (una sola sesión; se pierden al cerrar la terminal):
 $env:DB_URL="jdbc:postgresql://<host>.neon.tech:5432/neondb?sslmode=require"
 $env:DB_USERNAME="neondb_owner"
 $env:DB_PASSWORD="<password>"
+# Opcionales en dev (hay default local / mock de correo):
+# $env:JWT_SECRET="<secreto-de-32-o-mas-caracteres>"
+# $env:EMAIL_PROVIDER="mock"
+# $env:EMAIL_LOG_CODE="true"
 ```
 
-> Si el host contiene `-pooler`, pídelo al equipo antes de usarlo para migraciones.
+> Para migraciones en Neon usa el endpoint **directo** (sin `-pooler`) en `DB_URL` o define `FLYWAY_URL`.
 
 ### 1.2 Fecha de hoy
 
-La guía usa una variable para no escribir fechas a mano. **Úsala en todos los
-bloques** para que no se desincronice:
-
 ```powershell
-$HOY = (Get-Date).ToString("yyyy-MM-dd")
+$HOY  = (Get-Date).ToString("yyyy-MM-dd")
 $MANANA = (Get-Date).AddDays(1).ToString("yyyy-MM-dd")
 ```
 
-> **`$HOY` vive solo en esa sesión de PowerShell.** Si abres otra terminal
-> (o cierras y reabres), la variable es `$null` y `"date=$HOY"` viaja vacío:
-> el backend responde `400 INVALID_DATE — "Falta el parámetro requerido 'date'."`.
-> Ese error **no** dice nada sobre los slots, solo que la variable no está definida.
->
-> Comprueba siempre antes de usarla:
->
-> ```powershell
-> $HOY   # debe imprimir 2026-12-10, no una línea vacía
-> ```
->
-> Si está vacía, repite las dos asignaciones de arriba. Alternativa sin
-> variables: escribe la fecha a mano (`?date=2026-12-10`).
+> **`$HOY` vive solo en esa sesión de PowerShell.** Si abres otra terminal queda `$null` y `?date=$HOY` viaja vacío → `400 INVALID_DATE`. Compruébalo antes de usarla.
 
 ### 1.3 Levantar el backend
 
@@ -73,40 +62,33 @@ cd backend\app
 **Esperado:**
 
 ```
-Flyway ... Schema "public" is up to date. No migration necessary.   (o "Successfully applied 6 migrations")
+Flyway ... Successfully applied 7 migrations   (o "Schema \"public\" is up to date")
 Tomcat started on port 8080 (http)
 Started AppApplication in X.XXX seconds
 ```
 
-Si dice `Successfully applied N migrations`, revisa §6: esas migraciones **son nuevas** para esa base.
-
 Déjalo corriendo en esa terminal. Todo lo demás va en **otra terminal**.
+
+### 1.4 Helper para mandar JSON (evita el problema de comillas de PS 5.1)
+
+> **Nunca pases JSON con `-d $VAR` en PowerShell 5.1.** Escribe siempre el JSON en UTF-8 sin BOM y mándalo con `--data-binary "@archivo"`.
+
+```powershell
+function Invoke-Caretto([string]$Method, [string]$Path, [string]$Json = "", [string]$Token = "") {
+  $args = @('-s', '-i', '-X', $Method, "http://localhost:8080/api/v1$Path")
+  if ($Token) { $args += @('-H', "Authorization: Bearer $Token") }
+  if ($Json) {
+    $f = Join-Path $env:TEMP "caretto-body.json"
+    [System.IO.File]::WriteAllText($f, $Json, (New-Object System.Text.UTF8Encoding($false)))
+    $args += @('-H', 'Content-Type: application/json', '--data-binary', "@$f")
+  }
+  & curl.exe @args
+}
+```
 
 ---
 
-## 2. Secuencia mínima (la que hay que completar)
-
-Usa `curl.exe` (Windows ya lo trae).
-
-> **⚠️ Nunca pases JSON con `-d $VAR` en PowerShell 5.1.** El binario serializa
-> los argumentos nativos en ANSI y escapa mal las comillas dobles: el body llega
-> corrupto y el backend responde
-> `400 VALIDATION_ERROR — "El cuerpo no es JSON válido."`.
-> Le pasa tanto a los bodies con acentos como a los **ASCII puros**.
->
-> **Siempre** escribe el JSON en un archivo UTF-8 y mándalo con
-> `--data-binary "@archivo"`. Define esto una vez y úsalo en todo el §2:
-
-```powershell
-function Invoke-OrderPost([string]$Json) {
-  $f = Join-Path $env:TEMP "caretto-order.json"
-  # UTF-8 sin BOM: Set-Content -Encoding UTF8 en PS5.1 anade BOM y tambien molesta.
-  [System.IO.File]::WriteAllText($f, $Json, (New-Object System.Text.UTF8Encoding($false)))
-  curl.exe -s -i -X POST http://localhost:8080/api/v1/orders `
-    -H "Content-Type: application/json" `
-    --data-binary "@$f"
-}
-```
+## 2. Secuencia completa
 
 ### 2.1 `GET /health` → 200
 
@@ -114,14 +96,9 @@ function Invoke-OrderPost([string]$Json) {
 curl.exe -s -i http://localhost:8080/api/v1/health
 ```
 
-**Esperado:**
-- `HTTP/1.1 200 OK`
-- `content-type: application/json`
-- `{"status":"ok"}`
+**Esperado:** `200`, `content-type: application/json`, `{"status":"ok"}`.
 
-> Este es el endpoint que el front usa para detectar cold start (E6-05).
-
----
+> El front usa este endpoint al iniciar con reintentos/backoff para el cold start (E6-05).
 
 ### 2.2 `GET /menu/today` → 200
 
@@ -129,34 +106,11 @@ curl.exe -s -i http://localhost:8080/api/v1/health
 curl.exe -s http://localhost:8080/api/v1/menu/today
 ```
 
-**Esperado (con el seed `V4`):**
+**Esperado con el seed `V4`:** `200` con `menu_day_id`, `date` y `items` (4 productos: Croissant de chocolate 35.00, Nido de manzana con queso 48.00, Tarta de frambuesa 55.00, Tarta de uva 55.00; `stock_available` 20; `snake_case`; precios en MXN, no centavos).
 
-```json
-{
-  "menu_day_id": 1,
-  "date": "<hoy>",
-  "items": [
-    { "product_id": ..., "name": "Croissant de chocolate", "price": 35.00, "stock_available": 20, ... },
-    ... 4 productos en total
-  ]
-}
-```
-
-**Verifica punto por punto:**
-
-| Qué | Esperado |
-|---|---|
-| Nombres de campo | `snake_case`: `product_id`, `image_url`, `stock_available` |
-| **No** aparece | `priceCents`, `price_cents`, `available`, `capacity`, `id` dentro de `items` |
-| `price` | En **MXN** (35.00, no 3500) |
-| `stock_available` | `20` (= `stock_limit` − vendido) |
-| Cantidad de items | 4 |
-
-**Guarda los `product_id`**: los necesitas en §2.4.
+**Guarda los `product_id`** para §2.4.
 
 #### 2.2.1 Sin menú publicado → 404 `MENU_NOT_FOUND`
-
-Si quieres probar el caso vacío, despublica el menú desde el SQL Editor de Neon:
 
 ```sql
 UPDATE menu_days SET is_published = FALSE
@@ -167,42 +121,17 @@ WHERE menu_date = (now() AT TIME ZONE 'America/Mexico_City')::date;
 curl.exe -s -i http://localhost:8080/api/v1/menu/today
 ```
 
-**Esperado:** `404` con `{"code":"MENU_NOT_FOUND", ...}`
+**Esperado:** `404` con `{"code":"MENU_NOT_FOUND", ...}`. Restaura `is_published = TRUE` después.
 
-**Restaura:**
-
-```sql
-UPDATE menu_days SET is_published = TRUE
-WHERE menu_date = (now() AT TIME ZONE 'America/Mexico_City')::date;
-```
-
-> El front traduce ese `404` a su estado **EMPTY** (no a ERROR).
-
----
-
-### 2.3 `GET /pickup-slots` → 200
+### 2.3 `GET /pickup-slots?date=` → 200
 
 ```powershell
-curl.exe -s "http://localhost:8080/api/v1/pickup-slots?date=2026-12-10"
+curl.exe -s "http://localhost:8080/api/v1/pickup-slots?date=$HOY"
 ```
 
-**Esperado:**
+**Esperado (seed):** franjas de hoy 12:00 y 14:00 con solo `slot_id`, `time`, `is_available`, `spots_left` (10). Las bloqueadas se omiten; las llenas aparecen con `is_available:false` y `spots_left:0`.
 
-```json
-[
-  { "slot_id": 1, "time": "12:00:00", "is_available": true,  "spots_left": 10 },
-  { "slot_id": 2, "time": "14:00:00", "is_available": true,  "spots_left": 10 }
-]
-```
-
-| Qué | Esperado |
-|---|---|
-| Campos | Solo `slot_id`, `time`, `is_available`, `spots_left` |
-| **No** aparece | `capacity`, `bookedCount`, `isBlocked`, `"id"` |
-| Slots bloqueados | **Omitidos** de la lista |
-| Slots llenos | **Sí** aparecen, con `is_available: false` y `spots_left: 0` |
-
-**Guarda el `slot_id`** que vas a usar (§2.4).
+**Guarda un `slot_id`** para §2.4.
 
 #### 2.3.1 Fecha pasada → 422 `INVALID_DATE`
 
@@ -210,61 +139,88 @@ curl.exe -s "http://localhost:8080/api/v1/pickup-slots?date=2026-12-10"
 curl.exe -s -i "http://localhost:8080/api/v1/pickup-slots?date=2020-01-01"
 ```
 
-**Esperado:** `422` con `"code":"INVALID_DATE"` y mensaje de fecha pasada.
-
-#### 2.3.2 Fecha mal formada → 400 `INVALID_DATE`
+#### 2.3.2 Fecha mal formada o ausente → 400 `INVALID_DATE`
 
 ```powershell
 curl.exe -s -i "http://localhost:8080/api/v1/pickup-slots?date=ma%C3%B1ana"
 curl.exe -s -i "http://localhost:8080/api/v1/pickup-slots"
 ```
 
-**Esperado:** `400` con `"code":"INVALID_DATE"` en ambos.
+> Mismo `code`, distinto status: `400` = no se pudo leer la fecha · `422` = está en el pasado. El front ramifica por `code`.
 
-> **Fíjate en la diferencia:** mismo `code`, status distinto. `400` = no se pudo
-> leer la fecha · `422` = la fecha se leyó pero está en el pasado. El front
-> ramifica por `code`, nunca por el status.
+### 2.4 OTP de cliente y `POST /orders` → 201
 
----
-
-### 2.4 `POST /orders` → 201 (caso feliz)
-
-Cambia `slot_id` y `product_id` por los de los pasos anteriores. El body va por
-el helper del preámbulo del §2 (nunca con `-d`):
+#### 2.4.1 Solicitar código
 
 ```powershell
-Invoke-OrderPost @'
+Invoke-Caretto POST "/auth/customer/request-code" '{"email":"mariana@ejemplo.com"}'
+```
+
+**Esperado:** `200` con `{"message":"Si el correo está registrado, recibirás un código de verificación."}` (mensaje genérico).
+
+#### 2.4.2 Leer el código y verificar
+
+En la terminal de `bootRun` busca:
+
+```
+[email mock] Codigo OTP para mariana@ejemplo.com: 123456
+```
+
+Sustituye `123456` por el código real:
+
+```powershell
+Invoke-Caretto POST "/auth/customer/verify-code" '{"email":"mariana@ejemplo.com","code":"123456"}'
+```
+
+**Esperado:** `200` con:
+
+```json
+{ "token": "<jwt>", "user": { "public_id": "<uuid>", "email": "mariana@ejemplo.com", "role": "CUSTOMER" } }
+```
+
+Guarda el token:
+
+```powershell
+$CLIENT_TOKEN = "<jwt-de-la-respuesta>"
+```
+
+Verifica `/auth/me` con ese token:
+
+```powershell
+Invoke-Caretto GET "/auth/me" "" $CLIENT_TOKEN
+```
+
+**Esperado:** `200` con `{ "public_id": ..., "email": "mariana@ejemplo.com", "role": "CUSTOMER" }`.
+
+#### 2.4.3 Crear pedido (con Bearer de cliente)
+
+```powershell
+$pedido = @'
 {
-  "slot_id": 5,
+  "slot_id": 1,
   "customer_name": "Mariana López",
-  "customer_phone": "5512345678",
   "customer_email": "mariana@ejemplo.com",
-  "note": "Sin azúcar extra",
   "items": [ { "product_id": 1, "quantity": 2 } ]
 }
 '@
+Invoke-Caretto POST "/orders" $pedido $CLIENT_TOKEN
 ```
 
-> Antes de pegar, reemplaza `slot_id` y `product_id` con los números reales.
+> Cambia `slot_id` y `product_id` por los reales. El backend asocia el pedido al correo del JWT; no se envía precio (el total se calcula en el servidor).
 
-**Esperado:**
-
-- `HTTP/1.1 201 Created`
-- `content-type: application/json`
+**Esperado:** `201`:
 
 ```json
 {
   "order_public_id": "<uuid>",
   "status": "PENDING",
   "total": 70.00,
-  "pickup_time": "14:00:00",
-  "message": "¡Pedido confirmado!"
+  "pickup_time": "12:00:00",
+  "message": "..."
 }
 ```
 
-**Verifica el total:** si pediste 2 croissants a 35.00, `total` debe ser **70.00**.
-
-**Verifica en el SQL Editor de Neon:**
+**Verifica en SQL:**
 
 ```sql
 SELECT o.public_id, o.total, o.status, o.customer_email,
@@ -277,63 +233,26 @@ LIMIT 5;
 
 | Qué | Esperado |
 |---|---|
-| `o.total` | **Igual** al `total` de la respuesta (no recalculado distinto) |
-| `oi.unit_price` | El precio publicado en `daily_menu_items`/`products`, **no** lo que mandó el cliente |
+| `o.total` | Igual al `total` de la respuesta (70.00 para 2 × 35.00) |
+| `oi.unit_price` | Precio publicado en BD, no uno enviado por el cliente |
 | `o.status` | `PENDING` |
 | `o.customer_email` | `mariana@ejemplo.com` |
 
-**Verifica que se consumió el cupo:**
+Comprueba también que `current_orders` del slot subió en 1 y que `stock_available` del producto bajó en 2 (vuelve a pedir `GET /menu/today`).
 
-```sql
-SELECT slot_id, slot_time, current_orders, max_capacity
-FROM pickup_slots ORDER BY id;
-```
-
-`current_orders` debe haber aumentado en 1 respecto a antes de la petición.
-
-**Verifica que se descontó el stock.**
-
-Opción A — la más fácil, por la propia API (vuelve a pedir el menú):
+#### 2.4.4 `POST /orders` sin token → 401
 
 ```powershell
-curl.exe -s http://localhost:8080/api/v1/menu/today
+Invoke-Caretto POST "/orders" $pedido
 ```
 
-`stock_available` del producto pedido debe haber bajado en **2** (de 20 a 18).
+**Esperado:** `401` JSON del contrato (`{"status":401,"code":"UNAUTHORIZED",...}`), **no** `201` ni 500.
 
-Opción B — directo en SQL. Ojo: `daily_menu_items` **no** tiene columna
-`sold_qty`; lo vendido se calcula sumando `order_items` de los pedidos que
-recolectan en esa fecha:
+### 2.5 Matriz de errores de `POST /orders` (con `$CLIENT_TOKEN`)
 
-```sql
-SELECT p.name,
-       dmi.stock_limit,
-       COALESCE(SUM(oi.quantity), 0) AS vendido,
-       dmi.stock_limit - COALESCE(SUM(oi.quantity), 0) AS stock_available
-FROM daily_menu_items dmi
-JOIN menu_days md    ON md.id = dmi.menu_day_id
-JOIN products p      ON p.id = dmi.product_id
-LEFT JOIN pickup_slots s ON s.slot_date = md.menu_date
-LEFT JOIN orders o        ON o.slot_id = s.id AND o.status <> 'CANCELLED'
-LEFT JOIN order_items oi  ON oi.order_id = o.id AND oi.product_id = dmi.product_id
-WHERE md.menu_date = (now() AT TIME ZONE 'America/Mexico_City')::date
-GROUP BY p.name, dmi.stock_limit
-ORDER BY p.name;
-```
+Ejecuta cada caso y anota **status + `code`**. Todos llevan `Authorization: Bearer $CLIENT_TOKEN`.
 
-| Qué | Esperado |
-|---|---|
-| `vendido` del producto pedido | `2` (la cantidad de tu pedido) |
-| `stock_available` | `18` (20 − 2) |
-| Resto de productos | `vendido = 0`, `stock_available = 20` |
-
----
-
-### 2.5 Matriz de errores de `POST /orders`
-
-Ejecuta cada caso y anota **status + `code`**. Deben coincidir exactamente con la tabla.
-
-| # | Caso | Body | Esperado |
+| # | Caso | Body / preparación | Esperado |
 |---|---|---|---|
 | 1 | Pedido sin items | `"items": []` | **400** `VALIDATION_ERROR` |
 | 2 | Cantidad 0 | `"quantity": 0` | **400** `VALIDATION_ERROR` |
@@ -343,103 +262,108 @@ Ejecuta cada caso y anota **status + `code`**. Deben coincidir exactamente con l
 | 6 | Slot inexistente | `"slot_id": 999999` | **404** `SLOT_NOT_FOUND` |
 | 7 | Sin menú publicado (§2.2.1) | cualquier pedido | **404** `MENU_NOT_FOUND` |
 | 8 | Slot lleno | ver §2.5.1 | **409** `SLOT_FULL` |
-| 9 | Stock insuficiente | ver §2.5.2 | **409** `INSUFFICIENT_STOCK` |
+| 9 | Stock insuficiente | `"quantity": 21` | **409** `INSUFFICIENT_STOCK` |
 | 10 | Fecha pasada | ver §2.5.3 | **422** `INVALID_DATE` |
 
-Plantilla base (cambia lo que necesites):
-
-```powershell
-Invoke-OrderPost @'
-{ "slot_id": SLOT_ID, "customer_email": "prueba@ejemplo.com",
-  "items": [ { "product_id": PRODUCT_ID, "quantity": 1 } ] }
-'@
-```
-
-**Toda respuesta de error** debe tener este shape (sin stacktrace):
+**Toda respuesta de error** debe tener el shape del contrato y **sin stacktrace**:
 
 ```json
 { "timestamp": "...", "status": 409, "error": "Conflict",
   "code": "SLOT_FULL", "message": "...", "path": "/api/v1/orders" }
 ```
 
-#### 2.5.1 `409 SLOT_FULL` — slot sin cupo
+#### 2.5.1 `409 SLOT_FULL`
 
 ```sql
--- Llena el slot de las 14:00 de hoy
 UPDATE pickup_slots
 SET current_orders = max_capacity
 WHERE slot_date = (now() AT TIME ZONE 'America/Mexico_City')::date
   AND slot_time = '14:00';
 ```
 
-Luego haz el pedido contra ese `slot_id` → **409** `SLOT_FULL`.
+Haz el pedido contra ese `slot_id` → `409 SLOT_FULL`. Restaura después con `current_orders = 0` para esa fecha/slot.
 
-**Restaura:**
-
-```sql
-UPDATE pickup_slots
-SET current_orders = 0
-WHERE slot_date = (now() AT TIME ZONE 'America/Mexico_City')::date;
-```
-
-#### 2.5.2 `409 INSUFFICIENT_STOCK` — stock agotado
-
-El seed pone `stock_limit = 20`. Pide **21** de un mismo producto:
-
-```json
-"items": [ { "product_id": PRODUCT_ID, "quantity": 21 } ]
-```
-
-→ **409** `INSUFFICIENT_STOCK`
-
-#### 2.5.3 `422 INVALID_DATE` — fecha de recolección pasada
-
-Necesitas un slot en el pasado (el seed solo crea hoy y mañana):
+#### 2.5.3 `422 INVALID_DATE`
 
 ```sql
 INSERT INTO pickup_slots (slot_date, slot_time, max_capacity, current_orders, is_blocked)
 VALUES ((now() AT TIME ZONE 'America/Mexico_City')::date - 1, '12:00', 10, 0, FALSE)
 ON CONFLICT (slot_date, slot_time) DO NOTHING;
+
+SELECT id FROM pickup_slots
+WHERE slot_date = (now() AT TIME ZONE 'America/Mexico_City')::date - 1;
 ```
 
-Haz el pedido con ese `slot_id` → **422** `INVALID_DATE`.
+Usa ese `id` en el body → `422 INVALID_DATE`. Limpia después el slot insertado.
 
-**Limpieza:**
+### 2.6 Login admin y `admin/**`
 
-```sql
-DELETE FROM pickup_slots
-WHERE slot_date = (now() AT TIME ZONE 'America/Mexico_City')::date - 1
-  AND current_orders = 0;
-```
-
----
-
-### 2.6 La sesión nunca debe romperse con `POST /orders`
-
-Como está en `permitAll`, comprueba que **no** pide token:
+#### 2.6.1 Login
 
 ```powershell
-Invoke-OrderPost @'
-{ "slot_id": 5, "customer_email": "prueba@ejemplo.com",
-  "items": [ { "product_id": 1, "quantity": 1 } ] }
+$login = @'
+{ "email": "admin@caretto.com", "password": "Admin123!" }
 '@
+Invoke-Caretto POST "/auth/admin/login" $login
 ```
 
-**Esperado:** llega a las validaciones de negocio (400/404/409/422…), **nunca** `401`.
+**Esperado:** `200` con `token` y `user.role === "ADMIN"`. Guarda `$ADMIN_TOKEN`.
 
-Y comprueba que el resto de rutas sí están protegidas:
+Si la contraseña es incorrecta → `401 INVALID_CREDENTIALS`; tras 5 fallos en 15 min → `429 RATE_LIMITED`.
+
+#### 2.6.2 Autorización
 
 ```powershell
+# Sin token -> 401 JSON del contrato
 curl.exe -s -i http://localhost:8080/api/v1/admin/orders
+
+# Con token de cliente (CUSTOMER) -> 403 FORBIDDEN
+Invoke-Caretto GET "/admin/orders" "" $CLIENT_TOKEN
+
+# Con token de admin -> 200 paginado
+Invoke-Caretto GET "/admin/orders?date=$HOY&page=1&page_size=20" "" $ADMIN_TOKEN
 ```
 
-**Esperado:** `401` en formato JSON del contrato (`{"code":"UNAUTHORIZED", ...}`), no una página HTML ni un 404.
+#### 2.6.3 Endpoints admin clave
+
+```powershell
+# Cambiar estado de un pedido (usa el UUID de §2.4)
+Invoke-Caretto PATCH "/admin/orders/<order_public_id>/status" '{"status":"PREPARING"}' $ADMIN_TOKEN
+
+# Menú por fecha: GET y reemplazo completo con PUT
+Invoke-Caretto GET "/admin/menu/$HOY" "" $ADMIN_TOKEN
+Invoke-Caretto PUT "/admin/menu/$MANANA" '{"is_published":false,"items":[{"product_id":1,"stock_limit":5,"price_override":null}]}' $ADMIN_TOKEN
+
+# Franjas admin (incluye bloqueadas) y PATCH de capacidad/bloqueo
+Invoke-Caretto GET "/admin/pickup-slots?date=$HOY" "" $ADMIN_TOKEN
+Invoke-Caretto PATCH "/admin/pickup-slots/<slot_id>" '{"is_blocked":true}' $ADMIN_TOKEN
+```
+
+Comprueba también:
+
+- `PATCH .../status` con una transición inválida (ej. `PENDING → DELIVERED`) → `400 INVALID_STATUS_TRANSITION`.
+- Cancelar un pedido (`CANCELLED`) libera 1 cupo del slot.
+- `PATCH /admin/pickup-slots/{id}` con `max_capacity` menor que `current_orders` → `400 CAPACITY_BELOW_CURRENT`.
+- `DELETE`/otra ruta inexistente bajo `/admin/**` sin token → `401` (no HTML).
+
+### 2.7 `/auth/me` y `/auth/logout`
+
+```powershell
+# Sin token -> 401
+curl.exe -s -i http://localhost:8080/api/v1/auth/me
+
+# Con token -> 200
+Invoke-Caretto GET "/auth/me" "" $ADMIN_TOKEN
+
+# Logout -> 200 {"message":"Sesión cerrada"}
+Invoke-Caretto POST "/auth/logout" "" $ADMIN_TOKEN
+```
+
+> El JWT es stateless: el logout no revoca el token en servidor. El front lo limpia de su almacenamiento; un token robado sigue siendo válido hasta su expiración (`JWT_TTL_MINUTES`, 480 min por defecto).
 
 ---
 
-## 3. El front contra el backend real (opcional pero recomendado)
-
-Levanta el mock **en modo proxy**: sirve el front pero manda la API al backend real.
+## 3. El front contra el backend real (recomendado)
 
 ```powershell
 # terminal nueva, en la raíz del repo
@@ -447,48 +371,49 @@ $env:API_PROXY="http://localhost:8080"
 node tools/dev-server.mjs --port 5500
 ```
 
-Debes ver `Modo: proxy -> http://localhost:8080`.
+Abre `http://localhost:5500` y recorre el flujo completo (detalle paso a paso en `docs/GUIA_PRUEBAS_MANUALES.md`, modo B):
 
-Abre `http://localhost:5500` y recorre:
+- [ ] El menú de hoy carga con los 4 productos reales de Neon.
+- [ ] Las franjas listadas coinciden con `GET /pickup-slots?date=$HOY`.
+- [ ] Checkout: correo → **Enviar código** → código en la consola de Spring → **Verificar** → “Correo verificado ✓” → **Continuar** crea el pedido (`201`) y muestra confirmación.
+- [ ] Sin verificar OTP el front bloquea el pedido (ya no hay fallback a solo correo).
+- [ ] Login admin (`admin@caretto.com / Admin123!`) entra al panel y lista el pedido recién creado.
+- [ ] Cambiar estado, cancelar (libera cupo), editar/publicar menú y bloquear/desbloquear franjas funcionan contra `admin/**`.
+- [ ] Si no hay menú publicado se muestra el estado vacío (no error).
+- [ ] Si el backend está caído al cargar, se ve el banner de cold start “Despertando servidor…” y luego el error con **Reintentar** (E6-05).
+- [ ] Formspree: con `TU_ID_AQUI` muestra aviso y no envía; con ID real envía.
 
-- [ ] El menú de hoy carga con imagen, nombre y precio real
-- [ ] Las franjas se listan y se puede elegir una
-- [ ] Armar un pedido y confirmarlo → pantalla de confirmación con `total` y hora
-- [ ] Si no hay menú publicado (§2.2.1) se muestra el estado **vacío**, no un error
-- [ ] Si la API está caída, se muestra el estado de **error con botón de reintento**
-- [ ] El bloque de OTP muestra su mensaje de degradación (endpoint aún no existe → esperado)
-
-> **Atención:** en modo proxy el login admin **fallará** porque `/auth/admin/login`
-> no existe todavía (épico E2). No lo marques como bug.
-
-Para detener: `Ctrl + C`. **No olvides quitar la variable** si vas a volver al mock:
+Para volver al mock puro:
 
 ```powershell
 Remove-Item Env:API_PROXY
+node tools/dev-server.mjs
 ```
 
 ---
 
 ## 4. Checklist de resultados
 
-Copia esto a tu reporte (E7-07):
-
 ```
 Fecha: ____   Rama: moscas   Commit: ________
 
-[ ] 2.1  GET /health            -> 200 {"status":"ok"}
-[ ] 2.2  GET /menu/today        -> 200, 4 items, snake_case, price MXN
-[ ] 2.2.1 sin menú              -> 404 MENU_NOT_FOUND
-[ ] 2.3  GET /pickup-slots      -> 200, solo 4 campos, sin capacity
-[ ] 2.3.1 fecha pasada          -> 422 INVALID_DATE
-[ ] 2.3.2 fecha mal formada     -> 400 INVALID_DATE
-[ ] 2.4  POST /orders           -> 201, total correcto
-[ ] 2.4  total en BD == total de la respuesta
-[ ] 2.4  current_orders subio en 1 y stock_available bajo en 2
-[ ] 2.5  matriz de 10 errores   -> status + code correctos
-[ ] 2.6  POST /orders sin token -> no devuelve 401
-[ ] 2.6  /admin/orders sin rol  -> 401 JSON
-[ ] 3    front en modo proxy    -> flujo completo
+[ ] 2.1  GET /health                -> 200 {"status":"ok"}
+[ ] 2.2  GET /menu/today            -> 200, 4 items, snake_case, price MXN
+[ ] 2.2.1 sin menú                  -> 404 MENU_NOT_FOUND
+[ ] 2.3  GET /pickup-slots          -> 200, solo 4 campos
+[ ] 2.3.1 fecha pasada              -> 422 INVALID_DATE
+[ ] 2.3.2 fecha mal formada         -> 400 INVALID_DATE
+[ ] 2.4.1 request-code              -> 200 mensaje genérico
+[ ] 2.4.2 verify-code               -> 200 token + user CUSTOMER
+[ ] 2.4.3 POST /orders con Bearer   -> 201, total correcto, stock/cupo descontados
+[ ] 2.4.4 POST /orders sin token    -> 401 UNAUTHORIZED JSON
+[ ] 2.5  matriz de 10 errores       -> status + code correctos
+[ ] 2.6.1 login admin               -> 200 token rol ADMIN
+[ ] 2.6.2 /admin/orders sin token   -> 401 JSON; con cliente -> 403; con admin -> 200
+[ ] 2.6.3 transición/cancelar/menú/franjas -> OK (incluye 400 de transición y capacidad)
+[ ] 2.7  /auth/me y /auth/logout    -> 401 sin token, 200 con token
+[ ] 3    front en modo proxy        -> flujo completo cliente + admin + cold start
+[ ] 3    Formspree con ID real      -> envío OK (si ya hay ID)
 
 Desviaciones / bugs encontrados:
 ________________________________________________
@@ -500,21 +425,20 @@ ________________________________________________
 
 | Síntoma | Causa probable | Solución |
 |---|---|---|
-| `Connection refused` en 8080 | El backend no arrancó | Mira la terminal de `bootRun`; casi siempre es `DB_URL` mal formada |
-| `${DB_URL}` sin resolver | Faltan las variables de entorno | Repite §1.1 **en la misma terminal** antes de `bootRun` |
-| `password authentication failed` | `DB_PASSWORD` mal copiado | Cópialo completo, sin comillas ni espacios |
-| `Port 8080 already in use` | Proceso anterior vivo | Ciérralo o usa `-Dserver.port=8081` |
-| `Flyway checksum mismatch` | Alguien editó una migración ya aplicada | **No** edites migraciones; avisa al equipo |
-| `404` en `/menu/today` con seed aplicado | Menú despublicado | §2.2.1, restaura con `is_published = TRUE` |
-| `500 INTERNAL_ERROR` | Error real del backend | Copia el log de `bootRun` (ahí sí está el stacktrace; la respuesta no lo lleva) |
-| El total no coincide | Estás comparando contra un pedido viejo | Usa el `order_public_id` de la respuesta en la consulta de §2.4 |
+| `Connection refused` en 8080 | El backend no arrancó | Mira la terminal de `bootRun`; casi siempre `DB_URL` mal formada |
+| `${DB_URL}` sin resolver | Faltan variables de entorno | Repite §1.1 en la misma terminal |
+| `Flyway checksum mismatch` | Se editó una migración ya aplicada | **No** edites migraciones; avisa al equipo |
+| `401` al crear pedido | Falta `Authorization: Bearer $CLIENT_TOKEN` o el token expiró | Repite §2.4.1–§2.4.2 |
+| `400 VALIDATION_ERROR` con JSON correcto | PowerShell 5.1 corrompió las comillas | Usa `Invoke-Caretto` / archivo UTF-8 con `--data-binary` |
+| `404` en `/menu/today` | Menú despublicado | §2.2.1, restaura `is_published = TRUE` |
+| `500 INTERNAL_ERROR` | Error real del backend | Copia el log de `bootRun` (ahí sí está el stacktrace; la respuesta no) |
+| `Port 8080 already in use` | Otro proceso vivo | Ciérralo o usa `-Dserver.port=8081` y actualiza `API_PROXY` |
 
 ---
 
-## 6. Si Flyway aplica migraciones nuevas
+## 6. Migraciones
 
-Si al arrancar ves `Successfully applied 6 migrations`, esas migraciones **no
-existían en esa base**. Es normal en un branch nuevo. Verifica:
+Al arrancar sobre un branch nuevo de Neon se aplican `V1`–`V7` (`Successfully applied 7 migrations`). Verifica:
 
 ```sql
 SELECT installed_rank, version, description, success
@@ -522,15 +446,14 @@ FROM flyway_schema_history
 ORDER BY installed_rank;
 ```
 
-Debe mostrar `V1` … `V6` con `success = true`. Si alguna sale en `false`,
-**no** sigas: manda el log al equipo.
+Debe mostrar `V1`…`V7` con `success = true`. Si alguna está en `false`, **no sigas**: manda el log al equipo. No edites migraciones ya aplicadas; los cambios nuevos van en una migración nueva (`V8`, …).
 
 ---
 
 ## 7. Reglas
 
-- **Nunca** subas `DB_URL`, `DB_USERNAME` o `DB_PASSWORD` al repo ni a un chat grupal.
+- **Nunca** subas `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET` ni `EMAIL_API_KEY` al repo ni a un chat grupal.
 - **No** corras `flyway clean` ni borres tablas: es un branch compartido.
-- **No** edites migraciones ya aplicadas (`V1`–`V6`); si hay que cambiar el esquema, se crea una `V7`.
-- Restaura los datos que alteres en §2.5.1 y §2.5.3.
+- **No** edites migraciones ya aplicadas (`V1`–`V7`).
+- Restaura los datos que alteres en §2.2.1, §2.5.1 y §2.5.3.
 - Si algo falla, guarda el status + `code` + el log de `bootRun` antes de tocar nada.

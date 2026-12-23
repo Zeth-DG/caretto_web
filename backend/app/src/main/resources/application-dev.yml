@@ -37,3 +37,13 @@ spring:
 logging:
   level:
     org.springframework.jdbc.core: DEBUG
+# --- Auth (E2) ---
+app:
+  jwt:
+    # En local hay un secreto de desarrollo; en prod es obligatorio JWT_SECRET.
+    secret: "${JWT_SECRET:caretto-dev-secret-change-me-en-produccion-0123456789}"
+    ttl-minutes: ${JWT_TTL_MINUTES:480}
+  email:
+    # mock: no envia correo; imprime el OTP en consola si log-code=true.
+    provider: ${EMAIL_PROVIDER:mock}
+    log-code: ${EMAIL_LOG_CODE:true}

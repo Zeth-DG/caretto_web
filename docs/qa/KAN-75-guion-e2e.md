@@ -1,5 +1,7 @@
 # Guion E2E Manual — Caretto (KAN-75)
 
+> **Nota (22 dic 2026) — documento histórico/desactualizado.** No refleja el estado actual (OTP obligatorio, JWT de cliente en `POST /orders`, login admin real con JWT, panel contra `/admin/**`, cold start E6-05, V1–V7). La fuente vigente es **`docs/GUIA_PRUEBAS_MANUALES.md`** (UI) y **`docs/GUIA_E2E_NEON.md`** (API contra Neon).
+
 ## Precondiciones
 - Abrir `front/index.html` (en navegador o con Live Server) y/o tener backend/datos cargados.
 - Si se prueba el front sin backend activo, pueden aparecer errores `404`/`405` en consola al consultar la API; el flujo local y las validaciones de formulario deben seguir respondiendo sin romperse.

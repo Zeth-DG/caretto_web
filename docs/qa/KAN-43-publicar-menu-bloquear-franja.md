@@ -1,5 +1,7 @@
 # Prueba Manual — Publicar Menú y Bloquear Franja (KAN-43)
 
+> **Nota (22 dic 2026) — documento histórico.** Los flujos de este archivo se consolidaron y actualizaron en **`docs/GUIA_PRUEBAS_MANUALES.md`** (modos mock/backend, cold start, Formspree, cliente OTP, panel admin con JWT y móvil). Si hay diferencias, manda la guía nueva.
+
 ## Precondiciones
 - Abrir `front/index.html` (o servidor local) con estado limpio (`localStorage` `caretto.*` limpio o ventana privada) y backend activo para persistir cambios de menú y franjas en API.
 - Nota: Si se prueba sin backend levantado, las peticiones a menú y franjas devolverán `404`/`405` en consola y la vista mostrará el estado de carga/error correspondiente.
