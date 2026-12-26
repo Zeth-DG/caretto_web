@@ -75,6 +75,13 @@
 - **Verificación:** backend sin cambios de código (133 tests siguen siendo la referencia); `node --check` OK; Chrome headless contra mock: **19 checks nuevos** (cold start con fallo y recuperación, error + Reintentar, Formspree placeholder/válido/red) + **40 checks de regresión** + **66 checks de API mock**, todo en verde.
 - **Pendientes externos:** ID real de Formspree; deploy real y E2E contra Neon con credenciales; commit de los Bloques 1–4 en la rama `moscas`.
 
+### Actualización 26 dic 2026 — Guía de deploy alineada a Cloudflare Pages + Render + Neon + Flyway
+
+- `docs/GUIA_DEPLOY.md` reescrita para el stack acordado: **front** estático en Cloudflare Pages (CDN global, sin build, output `front`), **API** en Render Free Web Service (Docker `backend/app/Dockerfile`, 512 MB / 750 h/mes, se suspende a los 15 min y despierta en ~1 min), **PostgreSQL** en Neon (pooled para la app, directo para Flyway) y **migraciones** con Flyway (`V1`–`V7` al arrancar, `ddl-auto: validate`, `clean-disabled`).
+- Nueva Pages Function `functions/api/[[path]].js`: proxy `/api/*` → `${API_ORIGIN}` por HTTPS para mantener el mismo origen sin CORS. La guía documenta que `_redirects` de Cloudflare Pages no permite proxy a dominios externos (corrige la indicación anterior de rewrite).
+- Notas de cold start con Render (~1 min): comportamiento del front (banner + 4 intentos con backoff 2/4/8 s + botón Reintentar), variable recomendada `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` para 512 MB, checklist y problemas comunes actualizados.
+- `README.md` actualizado para reflejar el stack y la Function.
+
 ### Lo que SÍ se puede avanzar hoy
 
 - Cerrar los tickets de **E1, E3, E4** (flujo público completo, verificado contra Neon).

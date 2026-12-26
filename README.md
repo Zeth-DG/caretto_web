@@ -69,17 +69,19 @@ En `front/index.html`, dentro de `<form id="formCotizacion" action="https://form
 
 ## Deploy
 
-Guía completa en **`docs/GUIA_DEPLOY.md`**:
+Guía completa en **`docs/GUIA_DEPLOY.md`** (stack: **Cloudflare Pages + Render + Neon + Flyway**):
 
-- `backend/app/Dockerfile` (multi-stage Java 21) y `application-prod.yml` con `server.port: ${PORT:8080}`.
-- Variables de producción: `DB_URL` (pooled), `FLYWAY_URL` (directo), `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET` (≥32 caracteres), `EMAIL_PROVIDER=resend`, `EMAIL_API_KEY`, `EMAIL_FROM`.
-- Front estático en Netlify/Vercel/Cloudflare Pages con rewrite `/api/*` → API (mismo origen, sin CORS).
-- No se ha ejecutado un deploy real todavía: requiere cuenta de plataforma y credenciales.
+- **Frontend:** `front/` estático en Cloudflare Pages (CDN global, sin build, output directory `front`). La Pages Function `functions/api/[[path]].js` reenvía `/api/*` por HTTPS a Render en el mismo origen, sin CORS (configura `API_ORIGIN` en Pages).
+- **Backend:** Render Free Web Service desde `backend/app/Dockerfile` (multi-stage Java 21): 512 MB RAM, 750 h/mes, se suspende a los 15 min de inactividad y despierta en ~1 min; health check `/api/v1/health`; `application-prod.yml` con `server.port: ${PORT:8080}` y `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` recomendado.
+- **Base de datos:** Neon PostgreSQL con `DB_URL` (pooled) para la app y `FLYWAY_URL` (directo) para migraciones; **Flyway** aplica `V1`–`V7` al arrancar Spring Boot.
+- Variables de producción: `DB_URL`, `FLYWAY_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET` (≥32 caracteres), `EMAIL_PROVIDER=resend`, `EMAIL_API_KEY`, `EMAIL_FROM`.
+- No se ha ejecutado un deploy real todavía: requiere cuentas y credenciales.
 
 ## Estructura
 
 ```text
 front/                  HTML, CSS, JS, assets (tienda + panel + login)
+functions/api/[[path]].js  Pages Function de Cloudflare: proxy /api/* → Render
 backend/app/            API Spring Boot, migraciones Flyway V1–V7, tests, Dockerfile
 tools/dev-server.mjs    Servidor de desarrollo: front + mock API (o proxy al backend)
 docs/                   Contrato, guías de backend/E2E/pruebas manuales/deploy y QA histórico

@@ -534,19 +534,21 @@
 
 ## E8 · Deploy y cierre
 
-### E8-01 Definir plataforma free
+### E8-01 Definir plataforma free - DECIDIDO
 - **Owner:** Zeth
 - **Criterios:** 0 MXN, soporta Java 21/Gradle/Docker, env vars, fácil redeploy.
+- **Decidido (26 dic 2026):** Cloudflare Pages (front estático) + Render Free Web Service (API Docker) + Neon (PostgreSQL) + Flyway (migraciones).
 
 ### E8-02 Deploy sencillo
 - **Owner:** Zeth
 - **Pasos:**
   1. Configurar env vars.
-  2. Conectar a Neon.
-  3. Desplegar API.
-  4. Desplegar front o servir estático.
+  2. Conectar a Neon (`DB_URL` pooled, `FLYWAY_URL` directo).
+  3. Desplegar API en Render (`backend/app/Dockerfile`, health check `/api/v1/health`).
+  4. Desplegar front en Cloudflare Pages (`front/`, Pages Function `functions/api/[[path]].js` con `API_ORIGIN`).
   5. Probar health y flujo.
 - **Fallback:** local impecable + guía.
+- **Estado:** configuración y guía listas en `docs/GUIA_DEPLOY.md`; falta ejecutar el deploy real con cuentas/credenciales.
 
 ### E8-03 Configurar env vars y health
 - **Owner:** Zeth/Vanya
@@ -555,7 +557,7 @@
 ### E8-04 README demo - HECHO (sin URL real aún)
 - **Owner:** Zeth/Ale
 - **Debe incluir:** requisitos, comandos local, migraciones/seed, usuarios demo, URL deploy, troubleshooting cold start.
-- **Estado:** `README.md` raíz actualizado con inicio rápido (mock y backend), tests, usuarios demo, Formspree, cold start, licencias y enlace a `docs/GUIA_DEPLOY.md` (Dockerfile + env vars + rewrite del front) y `docs/GUIA_PRUEBAS_MANUALES.md`. Falta la URL del deploy real (bloqueado por credenciales/cuenta).
+- **Estado:** `README.md` raíz actualizado con inicio rápido (mock y backend), tests, usuarios demo, Formspree, cold start, licencias y enlace a `docs/GUIA_DEPLOY.md` (Cloudflare Pages + Render + Neon + Flyway, Dockerfile, env vars y Pages Function proxy) y `docs/GUIA_PRUEBAS_MANUALES.md`. Falta la URL del deploy real (bloqueado por credenciales/cuenta).
 
 ### E8-05 Ensayo final demo
 - **Owner:** Todos
