@@ -1,0 +1,302 @@
+# Guía de deploy — Caretto (Cloudflare Pages + Render + Neon + Flyway)
+
+**Objetivo:** dejar la demo reproducible en un entorno gratuito (0 MXN) con:
+
+- **Frontend** (HTML + CSS + JS + Bootstrap) → **Cloudflare Pages** (estático en CDN global).
+- **Backend** (Java 21 + Spring Boot) → **Render Free Web Service** (Docker, 512 MB RAM, 750 h/mes).
+- **Base de datos** → **Neon** (PostgreSQL gestionado, esquema separado del cómputo).
+- **Migraciones** → **Flyway** (versiona y aplica el esquema al arrancar Spring Boot).
+
+> **Estado (26 dic 2026):** la configuración está lista en el repo (`backend/app/Dockerfile`, `application-prod.yml`, `functions/api/[[path]].js`, cold start en el front), pero **no se ha ejecutado un deploy real** porque requiere la cuenta/plataforma y las credenciales de Neon/Resend. Esta guía es el paso a paso para hacerlo.
+
+---
+
+## 1. Stack y arquitectura
+
+| Capa | Plataforma | Rol | Plan gratuito / notas |
+|---|---|---|---|
+| **Frontend** | Cloudflare Pages | Sirve `front/` (HTML, CSS, JS, Bootstrap, fuentes, imágenes) desde su CDN global y expone `/api/*` mediante una Pages Function. El navegador hace `fetch` HTTPS a `/api/v1/...` en el mismo origen (con aviso de arranque si el backend está dormido). | Sin límite de ancho de banda para archivos estáticos; HTTPS automático; 500 builds/mes; las Pages Functions consumen la cuota de Workers (100 000 solicitudes/día en Free), suficiente para la demo. |
+| **Backend** | Render (Free Web Service) | Ejecuta la API Spring Boot desde `backend/app/Dockerfile`. | 512 MB de RAM, 750 horas/mes por workspace; se suspende tras **15 min de inactividad** y tarda **~1 minuto** en despertar (cold start). HTTPS incluido en `*.onrender.com`. |
+| **Base de datos** | Neon (PostgreSQL) | Aloja el esquema y los datos; cómputo y almacenamiento separados (evita bases gratuitas que caducan). | Endpoint **pooled** para la app y **directo** para migraciones; el cómputo puede auto-suspenderse por inactividad. |
+| **Migraciones** | Flyway | Versiona el esquema (SQL) y aplica automáticamente las migraciones pendientes al arrancar Spring Boot. | `V1`–`V7` en `backend/app/src/main/resources/db/migration`; `ddl-auto: validate`; `flyway.clean-disabled=true`. |
+
+### 1.1 Diagrama
+
+```text
+Navegador (HTTPS)
+   │  fetch /api/v1/...  (mismo origen, sin CORS)
+   ▼
+Cloudflare Pages  ──── estáticos: front/ (HTML/CSS/JS/Bootstrap) en CDN global
+   │
+   └─ Pages Function: functions/api/[[path]].js  (HTTPS)
+            │
+            ▼
+      Render Web Service (Docker · Spring Boot · 512 MB)
+            │  JDBC pooled (DB_URL)
+            ▼
+      Neon PostgreSQL  ◄── Flyway al arrancar (FLYWAY_URL directo, V1–V7)
+```
+
+### 1.2 Decisiones clave
+
+- El front siempre llama a `/api/v1/...` (ruta relativa en `front/js/api/client.js`). La Pages Function `functions/api/[[path]].js` reenvía `/api/*` a Render por HTTPS y devuelve la respuesta tal cual; el navegador ve **un solo origen HTTPS** (`<proyecto>.pages.dev`) y **no hace falta configurar CORS en Spring**.
+- **`_redirects` de Cloudflare Pages no sirve para esto:** Cloudflare Pages solo permite proxy/rewrites a URLs relativas del propio sitio, **no a dominios externos** (ver documentación de Cloudflare Pages → Redirects → Proxying). Por eso se usa una Pages Function.
+- El backend no sirve el front: se despliega aparte como contenedor Docker.
+- No hay cookies: el JWT viaja en `Authorization: Bearer`; el logout local limpia el token.
+- El front usa rutas por hash (`#inicio`, `#pedido`, `#panel`…), así que no necesita fallback SPA en Pages.
+
+---
+
+## 2. Cold start (Render dormido + aviso en el front)
+
+Render Free **suspende** el Web Service tras **15 minutos sin tráfico** y tarda **alrededor de un minuto** en volver a arrancar (además del posible despertar del cómputo de Neon y de que Flyway verifique el esquema).
+
+Lo que hace el front al cargar (`front/js/app.js`, E6-05):
+
+1. Llama a `GET /api/v1/health` (público, sin token) antes de pedir menú, franjas o panel.
+2. Mientras espera o si falla, muestra el banner amarillo **“Despertando servidor, puede tardar unos segundos…”** con botón **Reintentar ahora**; no pinta errores definitivos de menú/franjas.
+3. Reintenta con backoff **2 s → 4 s → 8 s** (4 intentos en total, timeout de 8 s por intento).
+4. Si se agotan, muestra banner rojo **“No pudimos conectar con el servidor…”** con botón **Reintentar** y estados de error con reintento en menú/franjas/panel.
+5. Cuando `/health` responde `200 {"status":"ok"}`, oculta el banner y carga menú, franjas y (si aplica) el panel.
+
+**Qué esperar con Render:** como el despertar real ronda ~1 minuto, es normal que los 4 intentos automáticos (~14 s si Render responde 503 al instante, hasta ~45 s si las peticiones se quedan esperando) se agoten antes de que termine de arrancar. En ese caso pulsa **Reintentar** en el banner (o recarga) pasados unos segundos; el siguiente `/health` ya responderá 200 y la app cargará normalmente. No es un bug: es el cold start del plan Free.
+
+> **Opcional:** si quieres que el front espere automáticamente ~1 minuto sin pulsar Reintentar, amplía `HEALTH` en `front/js/app.js` (por ejemplo más intentos y backoff más largo, p. ej. `attempts: 6`, `backoffMs: [2000, 4000, 8000, 16000, 30000]`). La guía y las pruebas actuales documentan la configuración de 4 intentos (2/4/8 s).
+
+---
+
+## 3. Base de datos en Neon
+
+1. Entra a Neon y crea un proyecto (o usa uno existente) para la demo. Neon separa almacenamiento y cómputo, y permite crear **branches** (útil para dev/demo).
+2. En **Connection Details** copia los dos endpoints:
+
+   | Uso | Variable | Host |
+   |---|---|---|
+   | Runtime de Spring (Hikari) | `DB_URL` | **Pooled**: contiene `-pooler` en el host |
+   | Migraciones Flyway | `FLYWAY_URL` | **Directo**: sin `-pooler` |
+
+3. Convierte las cadenas a formato JDBC (la app usa el driver de PostgreSQL):
+
+   ```text
+   jdbc:postgresql://<host-pooler>.neon.tech:5432/<db>?sslmode=require
+   jdbc:postgresql://<host-directo>.neon.tech:5432/<db>?sslmode=require
+   ```
+
+4. Usuario y contraseña son los del rol de Neon (normalmente `neondb_owner` y su password). **No** subas estos datos al repo.
+5. **No** crees tablas ni inserts a mano: al arrancar la API por primera vez, Flyway aplica `V1`–`V7` (esquema + seed `V4` con `admin@caretto.com / Admin123!`, 4 productos, menú de hoy publicado y franjas 12:00/14:00 de hoy y mañana).
+6. Notas de Neon:
+   - El cómputo puede auto-suspenderse por inactividad; la primera consulta tras el reposo tarda unos segundos. El pool de Hikari en prod ya está ajustado (`maximum-pool-size: 10`, `minimum-idle: 2`).
+   - Flyway debe usar el endpoint **directo**: a través del pooler (PgBouncer) puede fallar/competir por locks en migraciones.
+
+---
+
+## 4. Migraciones con Flyway
+
+Flyway ya está configurado en `backend/app/src/main/resources/application-prod.yml`:
+
+- `spring.flyway.enabled: true`
+- `spring.flyway.locations: classpath:db/migration` → `backend/app/src/main/resources/db/migration/` (`V1`–`V7`)
+- `spring.flyway.url: ${FLYWAY_URL}` (endpoint directo), usuario/contraseña `FLYWAY_USER`/`FLYWAY_PASSWORD` o, si no se definen, `DB_USERNAME`/`DB_PASSWORD`
+- `spring.jpa.hibernate.ddl-auto: validate` (Hibernate solo valida; el esquema lo manda Flyway)
+- `clean-disabled: true`
+
+Al arrancar Spring Boot (en Render o local), Flyway compara `flyway_schema_history` en Neon con los archivos de `db/migration` y aplica solo lo pendiente. En logs verás:
+
+```text
+Flyway Community Edition ... by Redgate
+Successfully applied 7 migrations ...   (en una base nueva)
+# o
+Schema "public" is up to date. No migration necessary.   (base ya migrada)
+```
+
+Reglas:
+
+- **No edites** migraciones ya aplicadas (`V1`–`V7`): rompe el checksum de Flyway.
+- Todo cambio nuevo de esquema va en una migración nueva: `V8__descripcion.sql`, `V9__...`.
+- **No** uses `flyway clean` ni borres tablas en un branch compartido.
+- Verificar en Neon SQL Editor:
+
+  ```sql
+  SELECT installed_rank, version, description, success
+  FROM flyway_schema_history
+  ORDER BY installed_rank;
+  ```
+
+  Deben aparecer `V1`…`V7` con `success = true`.
+- Si prefieres probar la migración antes del deploy, corre la app localmente contra el endpoint directo de Neon (ver `docs/GUIA_CORRER_BACKEND.md`).
+
+---
+
+## 5. Desplegar el backend en Render (Free Web Service)
+
+### 5.1 Crear el servicio
+
+1. En Render: **New → Web Service** y conecta el repositorio `Zeth-DG/caretto_web` (GitHub).
+2. Configura:
+   - **Branch:** `moscas` (o la rama que se decida para la demo).
+   - **Root Directory:** `backend/app`.
+   - **Runtime:** **Docker** (Render detecta `backend/app/Dockerfile`; Dockerfile path `./Dockerfile`, contexto `.`).
+   - **Instance Type:** **Free** (512 MB RAM, 750 h/mes por workspace; se suspende tras 15 min de inactividad y despierta en ~1 min).
+   - **Health Check Path:** `/api/v1/health`.
+3. Agrega las variables de entorno de §5.2.
+4. **Create Web Service** y espera el build (la primera vez compila Gradle dentro de Docker; puede tardar varios minutos). Cuando termine, los logs deben mostrar `Tomcat started on port <PORT>` y `Started AppApplication`.
+
+### 5.2 Variables de entorno (API en Render)
+
+`SPRING_PROFILES_ACTIVE=prod` ya viene en la imagen Docker; no hace falta definirla. `PORT` lo inyecta Render automáticamente y `application-prod.yml` lo lee con `server.port: ${PORT:8080}`.
+
+| Variable | Obligatoria | Notas |
+|---|---|---|
+| `PORT` | No (Render la inyecta) | La app escucha en el puerto que Render indique; fallback `8080` en local |
+| `DB_URL` | Sí | Endpoint **pooled** de Neon: `jdbc:postgresql://<host-pooler>.neon.tech:5432/<db>?sslmode=require` |
+| `DB_USERNAME` | Sí | Usuario de Neon (ej. `neondb_owner`) |
+| `DB_PASSWORD` | Sí | Password de Neon |
+| `FLYWAY_URL` | Sí | Endpoint **directo** de Neon (sin `-pooler`) para que Flyway aplique `V1`–`V7` |
+| `FLYWAY_USER` / `FLYWAY_PASSWORD` | No | Si se omiten, usa `DB_USERNAME` / `DB_PASSWORD` |
+| `JWT_SECRET` | Sí | Secreto HS256 de **32+ caracteres**; si falta o es corto la app no arranca. Genera uno único y guárdalo solo en Render |
+| `JWT_TTL_MINUTES` | No | Vigencia del JWT en minutos; por defecto `480` (8 h) |
+| `EMAIL_PROVIDER` | No | Por defecto `resend` en prod; `mock` solo para demo sin correo (en prod no imprime el OTP en logs) |
+| `EMAIL_API_KEY` | Sí con Resend | API key de Resend |
+| `EMAIL_FROM` | Sí con Resend | Remitente verificado en Resend |
+| `EMAIL_LOG_CODE` | No | No aplica en prod (`app.email.log-code: false`) |
+| `JAVA_TOOL_OPTIONS` | Recomendada | `-XX:MaxRAMPercentage=75.0` para que la JVM aproveche los 512 MB del plan Free sin excederlos |
+
+### 5.3 Verificar la API
+
+```powershell
+curl.exe -s -i https://<tu-api>.onrender.com/api/v1/health
+curl.exe -s -i https://<tu-api>.onrender.com/api/v1/menu/today
+```
+
+- `health` → `200` con `{"status":"ok"}`.
+- `menu/today` → `200` con `menu_day_id`, `date` y `items` (4 productos del seed).
+- Si el servicio estaba dormido, la primera llamada puede tardar ~1 minuto o devolver 502/503 mientras despierta; repite el `curl` unos segundos después.
+
+### 5.4 Probar la imagen localmente (opcional)
+
+Requisitos: Docker Desktop.
+
+```powershell
+docker build -t caretto-api backend/app
+docker run --rm -p 8080:8080 `
+  -e DB_URL="jdbc:postgresql://<host-pooler>.neon.tech:5432/<db>?sslmode=require" `
+  -e DB_USERNAME="neondb_owner" `
+  -e DB_PASSWORD="<password>" `
+  -e FLYWAY_URL="jdbc:postgresql://<host-directo>.neon.tech:5432/<db>?sslmode=require" `
+  -e JWT_SECRET="<secreto-de-32-o-mas-caracteres>" `
+  -e EMAIL_PROVIDER="mock" `
+  caretto-api
+```
+
+Verifica `curl.exe -s -i http://localhost:8080/api/v1/health` → `200 {"status":"ok"}`.
+
+También puedes probar el JAR sin Docker:
+
+```powershell
+cd backend\app
+.\gradlew.bat bootJar
+# define las variables de entorno de §5.2 y luego:
+java -jar build\libs\app-0.0.1-SNAPSHOT.jar
+```
+
+---
+
+## 6. Desplegar el frontend en Cloudflare Pages
+
+El front es estático (`front/`) y no necesita build. La comunicación con Render va por la Pages Function `functions/api/[[path]].js` que ya está en el repo.
+
+### 6.1 Crear el proyecto
+
+1. En el dashboard de Cloudflare: **Workers & Pages → Create → Pages → Connect to Git**.
+2. Selecciona el repositorio `Zeth-DG/caretto_web` y la rama (`moscas` o la de demo).
+3. Configura el build:
+   - **Framework preset:** `None`
+   - **Build command:** vacío (no hay build)
+   - **Build output directory:** `front`
+   - **Root directory:** déjalo vacío / raíz del repo (así Cloudflare detecta la carpeta `functions/` de la raíz). No pongas `front` como root: entonces tendrías que mover la Function dentro de `front/functions/`.
+4. **Environment variables** (aplícalas a **Production** y **Preview**):
+   - `API_ORIGIN` = `https://<tu-api>.onrender.com` (la URL HTTPS de tu Web Service de Render, sin `/` final).
+5. **Save and Deploy**. Espera a que termine y abre la URL `<proyecto>.pages.dev` (HTTPS automático).
+
+### 6.2 Cómo funciona el proxy `/api/*`
+
+El archivo `functions/api/[[path]].js`:
+
+- Intercepta cualquier petición a `/api/...` (incluidas `/api/v1/...`).
+- Reenvía método, headers (incluido `Authorization`), body y query string a `${API_ORIGIN}${ruta}` por HTTPS.
+- Devuelve el status, `content-type` y body de Render, con `Cache-Control: no-store`.
+- Si falta `API_ORIGIN`, responde `500` JSON `API_ORIGIN_MISSING`.
+- Si Render no se puede contactar, responde `502` JSON `SERVICE_UNAVAILABLE`; el front lo trata como fallo de health y activa el aviso de arranque/reintentos.
+
+Ventajas:
+
+- El front **no cambia** (`API_URL = '/api/v1'` sigue siendo relativa).
+- El navegador ve un solo origen HTTPS (`<proyecto>.pages.dev`) → **sin CORS**.
+- Funciona para `GET`, `POST`, `PATCH`, `PUT`, etc. (el panel admin y el checkout pasan por ahí).
+
+> **Alternativa no recomendada:** llamar directo desde el navegador a `https://<tu-api>.onrender.com/api/v1` haría falta cambiar `API_URL` en `front/js/api/client.js` para aceptar una URL base configurable y añadir CORS en Spring Boot (`SecurityConfig`); hoy el MVP no lo tiene. Usa la Pages Function.
+>
+> **Ojo con `_redirects`:** no intentes `_redirects` con `https://<tu-api>.onrender.com/... 200`; Cloudflare Pages solo permite proxy a URLs relativas del mismo sitio y esas reglas no funcionan con dominios externos.
+
+### 6.3 Formspree y caché
+
+- **Formspree:** edita `front/index.html` y sustituye `TU_ID_AQUI` (en `<form id="formCotizacion" action="https://formspree.io/f/TU_ID_AQUI">`) por el ID real del formulario. Mientras siga `TU_ID_AQUI`, el modal de cotización muestra un aviso en rojo y no envía (comportamiento intencional). Vuelve a desplegar (push a la rama) tras cambiarlo.
+- El front usa rutas por hash, así que no hace falta regla de fallback SPA en Pages.
+- Si tras un deploy ves JS/CSS viejos, recarga con `Ctrl + Shift + R` o invalida caché del navegador; Cloudflare CDN sirve la versión nueva al completarse el deploy.
+
+### 6.4 Verificar el front desplegado
+
+```powershell
+curl.exe -s -i https://<proyecto>.pages.dev/
+curl.exe -s -i https://<proyecto>.pages.dev/api/v1/health
+curl.exe -s https://<proyecto>.pages.dev/api/v1/menu/today
+```
+
+Esperado:
+
+- `/` → `200` con el HTML de Caretto.
+- `/api/v1/health` → `200 {"status":"ok"}` (puede tardar ~1 min si Render está dormido; si se agota, repite).
+- `/api/v1/menu/today` → `200` con los 4 productos del seed.
+
+En el navegador (DevTools → Network): las peticiones salen a `https://<proyecto>.pages.dev/api/v1/...` (mismo origen, sin errores de CORS) y las respuestas llegan desde Render vía la Function.
+
+---
+
+## 7. Checklist de deploy
+
+- [ ] Proyecto/branch de Neon listo; `DB_URL` (pooled) y `FLYWAY_URL` (directo) separados y con `sslmode=require`.
+- [ ] `JWT_SECRET` nuevo, ≥ 32 caracteres, guardado solo en Render.
+- [ ] `EMAIL_PROVIDER=resend` con `EMAIL_API_KEY` y `EMAIL_FROM` verificados (o `mock` solo para demo sin correo real).
+- [ ] Render Web Service creado desde `backend/app` con Docker, instancia Free y health check `/api/v1/health`.
+- [ ] Variable `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` configurada en Render (recomendada para 512 MB).
+- [ ] Logs de Render muestran Flyway aplicando/aplicado `V1`–`V7` sin errores y `Started AppApplication`.
+- [ ] `GET https://<tu-api>.onrender.com/api/v1/health` → `200 {"status":"ok"}`.
+- [ ] Cloudflare Pages conectado al repo: build command vacío, output `front`, root raíz del repo.
+- [ ] `API_ORIGIN` configurado en Production y Preview apuntando a `https://<tu-api>.onrender.com`.
+- [ ] `functions/api/[[path]].js` desplegado; `https://<proyecto>.pages.dev/api/v1/health` → `200`.
+- [ ] Formspree con ID real en `front/index.html` y redeploy.
+- [ ] Cold start: dejar dormir Render >15 min, abrir el front, ver el banner “Despertando servidor…”, esperar ~1 min y pulsar **Reintentar** si hizo falta; menú/franjas cargan.
+- [ ] Recorrido manual completo según `docs/GUIA_PRUEBAS_MANUALES.md` (modo B/deploy).
+- [ ] Se cambió la contraseña demo del admin (`admin@caretto.com / Admin123!`) si el entorno queda público.
+
+---
+
+## 8. Problemas comunes
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| La API no arranca y falla al resolver `${JWT_SECRET}` | Falta `JWT_SECRET` o mide menos de 32 caracteres | Define un secreto largo y único en Render |
+| Falla Flyway con `${FLYWAY_URL}` | Falta la variable en prod o apunta al pooler | Agrégala con el endpoint **directo** de Neon |
+| Flyway: `checksum mismatch` | Se editó una migración ya aplicada | No edites `V1`–`V7`; crea una migración nueva (`V8`) y corrige el historial solo con apoyo del equipo |
+| `password authentication failed` | `DB_PASSWORD`/usuario mal copiados | Revisa las variables en Render y que la contraseña de Neon esté vigente |
+| La API se reinicia por memoria en Render | JVM usando más de 512 MB | Define `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` y revisa logs |
+| Render devuelve 502/503/timeout en la primera petición | Cold start del plan Free (~1 min) o despliegue aún arrancando | Espera/repite; el front muestra el banner y reintenta; revisa **Logs** en Render |
+| El front muestra `404` en `/api/...` | No se desplegó la Function o `API_ORIGIN` está vacío/mal | Verifica que exista `functions/api/[[path]].js` en la raíz del repo, que el root de Pages sea la raíz (no `front`) y que `API_ORIGIN` no tenga `/` final |
+| `500 API_ORIGIN_MISSING` | Falta la variable en Cloudflare Pages | Configura `API_ORIGIN` en Production y Preview y vuelve a desplegar |
+| `_redirects` con Render no hace nada | Cloudflare Pages no permite proxy a dominios externos | Usa la Pages Function incluida |
+| Error de CORS en consola | El front está llamando directo a `onrender.com` desde otro dominio | Vuelve a usar `/api/v1` relativo (Pages Function); no cambies `API_URL` |
+| El correo OTP no llega en prod | `EMAIL_PROVIDER=resend` sin claves o remitente no verificado | Configura `EMAIL_API_KEY` y `EMAIL_FROM` en Render/Resend |
+| El modal de cotización no envía | Sigue `TU_ID_AQUI` en `front/index.html` | Coloca el ID real de Formspree y redeploy |
+| Error `Output directory "front" not found` en Pages | Root directory mal configurado | Deja el root en la raíz del repo y output `front` |
+| La Function no se detecta en Pages | Se puso el root en `front` y la Function quedó fuera | Root en la raíz del repo, o mueve la Function a `front/functions/api/[[path]].js` |
+| `Port ... already in use` en local | Otro proceso en 8080 | Detén el proceso o usa `-Dserver.port=8081` y actualiza `API_PROXY`/`API_ORIGIN` |

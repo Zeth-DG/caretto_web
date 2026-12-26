@@ -4,6 +4,49 @@
 **Base:** `docs/PLAN_SPRINT.md`, `docs/DESGLOSE_EPICAS_JIRA.md`.  
 **Stack:** Spring Boot 3, Java 21, Gradle, Spring Security, Spring Data JPA, Flyway, PostgreSQL (Neon), HTML/CSS/JS/Bootstrap.
 
+---
+
+## Estado global (última actualización: 22 dic 2026)
+
+> **Bloques 1–4 implementados:** backend de auth/OTP y `admin/**` completo (133 tests verdes, H2), checkout del front con OTP obligatorio, panel admin real contra `/admin/**`, cold start E6-05 con `GET /health` + banner + reintentos/backoff, validación de Formspree y configuración de deploy (Dockerfile, `PORT`, guías). El detalle está en las notas "Actualización 22 dic 2026" de `docs/DESGLOSE_ACTIVIDADES_JIRA.md`. Quedan bloqueos externos: ID real de Formspree y deploy/E2E real con credenciales. La tabla de abajo se conserva como histórico del 8 dic.
+
+### Hecho y verificado
+
+| Tarea | Qué quedó |
+|---|---|
+| **E1-02** | `ApiException`, `ErrorResponse`, `GlobalExceptionHandler` + `401` JSON de `SecurityConfig` + **`GET /api/v1/health`** (`HealthController`) |
+| **E1-07 / E1-08** | Migraciones `V1`–`V6`, entidades y repos de todos los dominios P0 (incluye `auth_otp_codes`) |
+| **E3-01 / E3-02** | `GET /menu/today` y `GET /pickup-slots` alineados al contrato (`snake_case`, `price` MXN, `stock_available`) |
+| **E3-05 / E4-01 / E4-03** | `OrderService` transaccional (lock de slot, menú de la fecha, stock real) y tabla de errores **400 / 409 / 422 / 404** |
+| **E4-02 / E7-03** | Total siempre server-side (`price_override` → `base_price`); el body ni siquiera acepta precios, y **`PriceServerSideTest`** lo fija |
+| **E4-04** | Checkout del front integrado: payload `{slot_id, customer_name, customer_email, items}`, estados de UI y mapa de errores por `code` |
+| **E5-01** *(front)* | `views/loginAdmin.js` conectado a `/auth/admin/login`, con spinner y manejo de `401` |
+| **E6-02 / E6-04** | Home con datos reales y estados `IDLE / LOADING / SUCCESS / EMPTY / ERROR` (skeleton, error con reintento, vacío) |
+| **E7-04** | Validaciones cubiertas: `quantity < 1`, items vacío, fecha mal formada/ausente, más las que ya estaban |
+| **Tests** | **43 verdes** en `menu`, `orders`, `slots`, `common` |
+| **E2E** | Guía lista en **`docs/GUIA_E2E_NEON.md`** (pendiente de ejecutar con credenciales) |
+
+### Pendiente (bloquea otras tareas)
+
+- **E2-01 … E2-07 (Vanya):** no existe **ningún controlador** `auth` ni `admin` en el backend. Sin OTP no se puede cerrar E4-04 ni E5-01.
+- **E3-03 / E3-04 / E5-04:** sin controladores `admin/**` todavía.
+- **E2E real contra Neon:** la guía está lista (`docs/GUIA_E2E_NEON.md`), pero **falta ejecutarla** con `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` — la corre quien tenga las credenciales.
+- **E6-05:** HECHO — cold start con `GET /health` en el front, banner, backoff y botón Reintentar (Bloque 4).
+
+### Fuera de esta fase
+
+- **`front/js/views/home.js`:** archivo en `front/archive/` — estaba sin cargar y su `window.reintentarMenu` chocaba con el de `app.js`.
+
+### Decisiones aplicadas en esta fase
+
+1. **El contrato manda (Opción A):** DTOs `snake_case`, `price` en MXN, `stock_available = stock_limit − vendido` (mín. 0), sin `id` en `MenuItemDto`.
+2. **Tabla de errores D4-Z2:** `400` petición mal formada · `409` el estado del servidor cambió (`SLOT_FULL`, `INSUFFICIENT_STOCK`, `INVALID_STATUS_TRANSITION`, `CAPACITY_BELOW_CURRENT`) · `422` regla de negocio (`INVALID_DATE` con fecha pasada) · `404` recurso. El front ramifica **siempre por `code`**, nunca por status. Detalle en `docs/api-design.md` → Reglas generales.
+3. **Auth interino:** `customer_email` en el body resuelve/crea el usuario CUSTOMER y `POST /orders` está en `permitAll` de forma **temporal** — borrar ese permiso de `SecurityConfig` cuando llegue el OTP.
+4. **`GET /menu/today` sin menú → `404 MENU_NOT_FOUND`** (el front lo trata como EMPTY).
+5. **Fuera del MVP:** se quitó el toggle de envío del checkout y el wizard de pedido personalizado quedó **archivado** (código intacto en `app.js`, ruta fuera de `ROUTES`).
+
+---
+
 ## Convenciones generales (aplican a todas las tareas)
 
 - **Ramas:** `feat/<epica>-<id-corto>` (ej. `feat/e2-login-admin`).
@@ -19,8 +62,8 @@
 
 ## E1 · Setup y arquitectura
 
-### E1-01 Crear proyecto Spring Boot 3 (Java 21, Gradle)
-- **Owner:** Vanya | **Día:** 1 (Vie 4) | **P0**
+### E1-01 Crear proyecto Spring Boot 3 (Java 21, Gradle) - HECHO
+- **Owner:** Zeth | **Día:** 1 (Vie 4) | **P0**
 - **Objetivo:** tener base backend ejecutable.
 - **Pasos:**
   1. Crear carpeta `backend/` con Spring Initializr/Gradle.
@@ -32,9 +75,11 @@
 - **Criterio de aceptación:** proyecto arranca sin errores.
 - **Verificación:** `./gradlew bootRun`.
 
-### E1-02 Health endpoint y formato de errores
-- **Owner:** Vanya | **Día:** 1
+### E1-02 Health endpoint y formato de errores - HECHO
+- **Owner:** Zeth (health) / equipo | **Día:** 1
 - **Objetivo:** endpoint de salud para local/deploy y errores consistentes.
+- **Estado:** **HECHO.** `GET /api/v1/health` (`common/HealthController.java`) responde `200 {"status":"ok"}` con el shape del schema `Health` de `docs/openapi.yaml`, y `SecurityConfig` ya lo tenía en `permitAll`. Los errores ya estaban: `ApiException`, `ErrorResponse`, `GlobalExceptionHandler` y el `401` JSON de `SecurityConfig`, cubriendo 400/401/403/404/409/422/429/500 según la tabla de `docs/api-design.md`. Fijado por `HealthControllerTest` y `GlobalExceptionHandlerTest`.
+- **Nota:** tomado por Zeth para desbloquear **E6-05**; el resto del épico E2 (auth) sigue siendo de Vanya.
 - **Pasos:**
   1. Crear `GET /api/v1/health` que retorne `{ "status": "ok" }`.
   2. Crear `ApiException`, `ErrorResponse`, `GlobalExceptionHandler` (`@ControllerAdvice`).
@@ -43,7 +88,7 @@
 - **Criterio:** health 200; error JSON sin stacktrace.
 - **Verificación:** curl al health y a endpoint inválido.
 
-### E1-03 Configurar PostgreSQL Neon + perfiles - EN PROGRESO
+### E1-03 Configurar PostgreSQL Neon + perfiles - HECHO
 - **Owner:** Zeth | **Día:** 1
 - **Objetivo:** conectar app a Neon con configuración por entorno.
 - **Pasos:**
@@ -55,7 +100,7 @@
 - **Criterio:** app conecta y arranca con perfil dev.
 - **Nota:** no subir credenciales al repo.
 
-### E1-04 Flyway y migración inicial - EN PROGRESO
+### E1-04 Flyway y migración inicial - HECHO
 - **Owner:** Zeth | **Día:** 1
 - **Objetivo:** versionar esquema de BD.
 - **Pasos:**
@@ -86,7 +131,7 @@
   4. Definir estrategia de estados UI (loading/error/empty).
 - **Criterio:** lista pantalla → endpoint → función JS.
 
-### E1-07 Migraciones/modelos de dominio
+### E1-07 Migraciones/modelos de dominio - HECHO
 - **Owner:** Zeth | **Día:** 2
 - **Objetivo:** tener entidades/tablas completas para P0.
 - **Pasos:**
@@ -97,11 +142,11 @@
 - **Criterio:** modelo soporta flujo P0.
 - **Nota:** `order_items` debe guardar snapshot de nombre/precio.
 
-### E1-08 Seed demo
+### E1-08 Seed demo - HECHO
 - **Owner:** Zeth | **Día:** 2
 - **Objetivo:** datos para demo rápida.
 - **Pasos:**
-  1. Crear `V2__seed_demo.sql` o seeder Java solo dev.
+  1. Crear seed idempotente solo dev (quedó en `V4__seed_demo.sql`; `V2__add_pickup_slots_is_blocked.sql` es otra migración).
   2. Insertar admin (password hash), productos, menú de hoy publicado, franjas, pedidos ejemplo.
   3. Hacer seed idempotente si es posible.
 - **Criterio:** se puede probar demo sin captura manual.
@@ -109,6 +154,8 @@
 ---
 
 ## E2 · Autenticación y seguridad
+
+> **⚠️ Este épico está íntegramente pendiente (Vanya).** Hoy el backend solo tiene `MenuController`, `PickupSlotController` y `OrderController`: **no existe ningún controlador `auth`, ni `PasswordEncoder`, ni CORS configurado**. `SecurityConfig` ya está listo con las rutas públicas y el `401` JSON, y espera esos endpoints.
 
 ### E2-01 Login admin con BCrypt + Spring Security
 - **Owner:** Vanya | **Día:** 2
@@ -132,6 +179,7 @@
   3. Configurar SecurityFilterChain: público (`health`, menú, slots, auth cliente), admin (`/admin/**`), cliente autenticado (`/orders/**` según caso).
   4. Deshabilitar/ajustar CSRF según estrategia (documentar decisión).
 - **Criterio:** rutas admin exigen rol ADMIN.
+- **Estado parcial:** `SecurityFilterChain` ya existe en `config/SecurityConfig.java` (rutas públicas, `401` JSON, **CSRF deshabilitado** porque no hay cookies — decisión documentada en `docs/api-design.md`) y `POST /orders` está en `permitAll` de forma temporal. **Faltan** `/auth/me`, `/auth/logout` y el bloqueo real de `/admin/**`.
 
 ### E2-03 OTP cliente request/verify
 - **Owner:** Vanya | **Día:** 4
@@ -193,31 +241,34 @@
 
 ## E3 · Menú y horarios
 
-### E3-01 `GET /menu/today`
+### E3-01 `GET /menu/today` - HECHO
 - **Owner:** Zeth | **Día:** 3
 - **Objetivo:** mostrar menú público del día.
 - **Pasos:**
   1. Calcular fecha actual en `America/Mexico_City`.
   2. Buscar `menu_day` publicado para esa fecha.
   3. Traer `daily_menu_items` listados/disponibles con datos de producto.
-  4. Retornar DTO público (sin campos internos sensibles).
-  5. Si no hay menú publicado, retornar respuesta vacía controlada.
+  4. Retornar DTO público (sin campos internos sensibles): `name`, `group`, `price` (MXN), `stock_available`, `image_url`.
+  5. Si no hay menú publicado, responder **`404` `MENU_NOT_FOUND`** (no un 200 vacío); el front lo traduce a su estado EMPTY.
 - **Criterio:** home obtiene menú publicado.
+- **Estado:** HECHO en `MenuService`/`MenuController`, con `Clock` de `America/Mexico_City` y tests (`MenuServiceTest`, `ContractResponseTest`).
 
-### E3-02 `GET /pickup-slots`
+### E3-02 `GET /pickup-slots` - HECHO
 - **Owner:** Zeth | **Día:** 3
 - **Objetivo:** mostrar franjas disponibles.
 - **Pasos:**
   1. Recibir `date` (o usar hoy).
   2. Validar formato fecha.
   3. Consultar slots por fecha.
-  4. Indicar `available` considerando `is_blocked` y capacidad.
+  4. Indicar `is_available` considerando `is_blocked`, la capacidad restante (`spots_left`) y la hora ya pasada.
   5. (Opcional) generar slots por defecto si no existen.
 - **Criterio:** front puede renderizar horarios.
+- **Estado:** HECHO en `PickupSlotService`. Los slots **bloqueados se omiten**; los **llenos sí se incluyen** con `is_available: false` y `spots_left: 0`. Fecha mal formada → `400 INVALID_DATE`; fecha pasada → `422 INVALID_DATE`.
 
-### E3-03 Admin editar/publicar menú
+### E3-03 Admin editar/publicar menú - PENDIENTE (sin `admin/**`)
 - **Owner:** Vanya | **Día:** 3
 - **Objetivo:** que admin controle menú.
+- **Estado:** no existe controlador admin; `docs/openapi.yaml` ya documenta `GET/PUT /admin/menu/{date}`.
 - **Pasos:**
   1. Crear `GET /api/v1/admin/menu/{date}`.
   2. Crear `PUT /api/v1/admin/menu/{date}` con items y flag `publish`.
@@ -226,9 +277,10 @@
   5. Proteger con rol ADMIN.
 - **Criterio:** menú se publica y persiste.
 
-### E3-04 Admin bloquear/ajustar franjas
+### E3-04 Admin bloquear/ajustar franjas - PENDIENTE (sin `admin/**`)
 - **Owner:** Vanya | **Día:** 3
 - **Objetivo:** controlar capacidad operativa.
+- **Estado:** no existe controlador admin; `docs/openapi.yaml` ya documenta `GET/POST/PATCH /admin/pickup-slots`.
 - **Pasos:**
   1. Endpoint admin para listar slots por fecha.
   2. Endpoint para actualizar `is_blocked`/`capacity`.
@@ -236,14 +288,15 @@
   4. Proteger con ADMIN.
 - **Criterio:** bloqueo se refleja en endpoint público.
 
-### E3-05 Validaciones de negocio menú/slots
+### E3-05 Validaciones de negocio menú/slots - HECHO
 - **Owner:** Zeth | **Día:** 4
 - **Objetivo:** evitar datos inválidos.
 - **Pasos:**
-  1. Rechazar fechas inválidas/pasadas según regla.
-  2. Rechazar slot inexistente o bloqueado.
-  3. Rechazar menú no publicado para compra.
+  1. Rechazar fechas inválidas/pasadas según regla (`400` por formato, `422` por fecha pasada).
+  2. Rechazar slot inexistente (`404 SLOT_NOT_FOUND`) o bloqueado (`409 SLOT_FULL`).
+  3. Rechazar menú no publicado para compra (`404 MENU_NOT_FOUND`).
 - **Criterio:** casos inválidos no crean pedidos.
+- **Estado:** HECHO en `OrderService` y `PickupSlotService`; fijado por `OrderServiceTest` (7 tests) y `PickupSlotServiceTest` (7 tests).
 
 ### E3-06 Prueba manual menú/franjas
 - **Owner:** Ale | **Día:** 3
@@ -260,11 +313,11 @@
 
 ## E4 · Pedido normal
 
-### E4-01 `POST /orders` transaccional
+### E4-01 `POST /orders` transaccional - HECHO
 - **Owner:** Zeth | **Día:** 4
 - **Objetivo:** crear pedido confiable.
 - **Pasos:**
-  1. Recibir DTO con items, slot/date, datos cliente, nota.
+  1. Recibir DTO con items, slot/date, datos cliente, nota (snake_case, **sin precios**).
   2. Validar usuario autenticado (cliente).
   3. Cargar menú publicado del día y slot seleccionado.
   4. Verificar disponibilidad de productos/stock/cupo.
@@ -274,30 +327,43 @@
   8. Retornar confirmación.
 - **Criterio:** pedido persiste correctamente.
 - **Nota:** usar `@Transactional`.
+- **Estado:** HECHO en `OrderService.createOrder`: lock `FOR UPDATE` del slot, menú de la fecha del slot, stock real (`stock_limit − vendido`, excluye `CANCELLED`) y total recalculado siempre en el servidor.
+- **Pendiente:** el paso 2 hoy se resuelve con `customer_email` en el body (auth interino). Cambiar a sesión real y quitar el `permitAll` de `SecurityConfig` cuando exista OTP (Vanya, E2-03).
 
-### E4-02 Total server-side
+### E4-02 Total server-side - HECHO
 - **Owner:** Zeth | **Día:** 4
 - **Objetivo:** evitar manipulación de precio.
 - **Pasos:**
   1. Ignorar cualquier precio enviado por front.
-  2. Tomar `price_cents` desde `daily_menu_items`/producto activo.
-  3. Calcular `line_total = unit_price * qty`.
-  4. Calcular `subtotal/total` en backend.
+  2. Tomar el precio en MXN desde `daily_menu_items.price_override` (si existe) o `products.base_price`. *No existe `price_cents`: la API y la BD usan `NUMERIC(10,2)` en pesos.*
+  3. Calcular `subtotal = unit_price * qty` por ítem.
+  4. Calcular `total` en backend.
 - **Criterio:** test de payload manipulado pasa.
+- **Estado:** hecho en `OrderService.createOrder` (el total siempre se recalcula en el servidor).
 
-### E4-03 Validaciones de pedido
+### E4-03 Validaciones de pedido - HECHO
 - **Owner:** Zeth | **Día:** 4
 - **Objetivo:** evitar pedidos inválidos.
 - **Pasos:**
-  1. Rechazar pedido sin items.
-  2. `qty` entero > 0 y <= límite.
-  3. Producto debe estar en menú publicado y disponible.
-  4. Slot debe existir, no bloqueado, con cupo.
-  5. Fecha/hora coherentes.
+  1. Rechazar pedido sin items (`400 VALIDATION_ERROR`).
+  2. `qty` entero > 0 y <= límite (`400 VALIDATION_ERROR` / `409 INSUFFICIENT_STOCK`).
+  3. Producto debe estar en menú publicado y disponible (`400 PRODUCT_NOT_FOUND`, `400 DUPLICATE_PRODUCT`).
+  4. Slot debe existir, no bloqueado, con cupo (`404 SLOT_NOT_FOUND`, `409 SLOT_FULL`).
+  5. Fecha/hora coherentes (`400` formato, `422` fecha pasada).
 - **Criterio:** respuestas de error claras.
+- **Estado:** HECHO. Asignación de status fijada por el criterio **D4-Z2**:
 
-### E4-04 Integrar checkout front
-- **Owner:** Lau | **Día:** 4
+  | Status | Cuándo | `code` |
+  |---|---|---|
+  | `400` | Petición mal formada o que se contradice | `VALIDATION_ERROR`, `PRODUCT_NOT_FOUND`, `DUPLICATE_PRODUCT`, `INVALID_DATE` (formato) |
+  | `409` | El estado del servidor cambió respecto a lo que vio el cliente | `SLOT_FULL`, `INSUFFICIENT_STOCK`, `INVALID_STATUS_TRANSITION`, `CAPACITY_BELOW_CURRENT` |
+  | `422` | Payload válido que incumple una regla de negocio | `INVALID_DATE` (fecha pasada) |
+  | `404` | Recurso inexistente | `MENU_NOT_FOUND`, `SLOT_NOT_FOUND`, `ORDER_NOT_FOUND` |
+
+  El front ramifica **por `code`**, nunca por status. La misma tabla está en `docs/api-design.md`, en `docs/openapi.yaml` y en `tools/dev-server.mjs`.
+
+### E4-04 Integrar checkout front - HECHO
+- **Owner:** Zeth | **Día:** 4
 - **Objetivo:** completar flujo de compra.
 - **Pasos:**
   1. Conectar formulario de email/código.
@@ -307,6 +373,7 @@
   5. Mostrar confirmación (id, total, hora pickup).
   6. Manejar errores (OTP inválido, slot no disponible, servidor lento).
 - **Criterio:** flujo E2E manual funciona.
+- **Estado (Bloque 3, 22 dic 2026):** HECHO. `front/js/app.js` exige correo verificado por OTP antes de armar `{slot_id, customer_name, customer_email, items:[{product_id, quantity}]}`; sin token de cliente no llama a `POST /orders`. Muestra `Enviando…`, traduce errores con `ORDER_ERRORS` por `code` (incluye 401 como verificación expirada) y recarga menú/franjas tras un fallo. La sesión de cliente vive en `front/js/api/customerSession.js` (`caretto.customer.*`), separada del token de admin. Cambiar el correo descarta el token (`clearCustomerToken`); un 401 de `/orders` emite `caretto:customer-session-expired` y pide un código nuevo. Se eliminó el fallback a solo correo cuando la API devolvía 404.
 
 ### E4-05 E2E manual pedido
 - **Owner:** Ale | **Día:** 4
@@ -318,7 +385,7 @@
 
 ## E5 · Panel admin
 
-### E5-01 Login admin en front
+### E5-01 Login admin en front - HECHO
 - **Owner:** Lau | **Día:** 2
 - **Objetivo:** acceso real al panel.
 - **Pasos:**
@@ -326,14 +393,16 @@
   2. Guardar estado de sesión (según estrategia).
   3. Redirigir a panel al éxito.
 - **Criterio:** login real funciona.
+- **Estado (Bloque 3, 22 dic 2026):** HECHO extremo a extremo. `front/js/views/loginAdmin.js` llama a `POST /api/v1/auth/admin/login`, valida `user.role === 'ADMIN'`, guarda el token y redirige a `#panel`; `showRoute()` carga el panel real y `loginAdmin.js` confirma la sesión con `GET /auth/me`. Un 401 limpia la sesión y muestra "Tu sesión expiró. Inicia sesión de nuevo." en `#login`.
 
-### E5-02 Estados de carga/error/sesión
+### E5-02 Estados de carga/error/sesión - HECHO
 - **Owner:** Lau | **Día:** 2
 - **Objetivo:** UX clara.
 - **Pasos:** agregar spinner/disabled, mensajes de error, manejo 401.
 - **Criterio:** usuario entiende qué pasó.
+- **Estado:** HECHO para login (`Entrando…`), checkout (`Enviando…` + `#checkoutError`), menú y franjas (`IDLE/LOADING/SUCCESS/EMPTY/ERROR` con skeleton, error con reintento y estado vacío). El `401` distingue token de admin de token de cliente en `front/js/api/client.js`.
 
-### E5-03 Panel admin menú/horarios
+### E5-03 Panel admin menú/horarios - HECHO (Bloque 3)
 - **Owner:** Lau | **Día:** 3
 - **Objetivo:** operación de menú/franjas.
 - **Pasos:**
@@ -342,22 +411,25 @@
   3. Publicar/guardar.
   4. Bloquear/desbloquear slots.
 - **Criterio:** cambios visibles en público.
+- **Estado (22 dic 2026):** HECHO. El panel carga `GET /admin/menu/{date}` y guarda con `PUT /admin/menu/{date}` (reemplazo completo: incluir producto, `stock_limit`, `price_override`, `is_published`); si la fecha no tiene menú (404 `MENU_NOT_FOUND`) muestra el catálogo conocido para crearlo. Las franjas se cargan con `GET /admin/pickup-slots?date=` y se editan con `PATCH /admin/pickup-slots/{slotId}` (capacidad, bloquear/desbloquear y "Desbloquear todas"). Los cambios recargan menú/slots públicos.
 
-### E5-04 Admin listar pedidos y cambiar estado
+### E5-04 Admin listar pedidos y cambiar estado - HECHO
 - **Owner:** Vanya | **Día:** 5
 - **Objetivo:** gestión operativa.
+- **Estado (22 dic 2026):** backend implementado en el Bloque 2 (`com.caretto.app.admin.AdminOrderController/Service`): `GET /api/v1/admin/orders?date=&status=&page=&page_size=` (paginado 1-based, máx. 100) y `PATCH /api/v1/admin/orders/{publicId}/status` con transiciones `PENDING→PREPARING|CANCELLED`, `PREPARING→READY|CANCELLED`, `READY→PAID|CANCELLED`, `PAID→DELIVERED`; `DELIVERED`/`CANCELLED` finales. Cancelar libera 1 cupo del slot y el stock asociado. `INVALID_STATUS_TRANSITION` y `CAPACITY_BELOW_CURRENT` responden **400** según `openapi.yaml` (la tabla general menciona 409; inconsistencia documentada).
 - **Pasos:**
   1. `GET /api/v1/admin/orders?date=`.
   2. `PATCH /api/v1/admin/orders/{publicId}/status`.
   3. Validar transiciones mínimas.
-  4. Registrar fecha/actor si hay auditoría simple.
+  4. Registrar fecha/actor si hay auditoría simple. *(No hay auditoría en el MVP.)*
 - **Criterio:** admin cambia estado permitido.
 
-### E5-05 Panel pedidos/estado en front
+### E5-05 Panel pedidos/estado en front - HECHO (Bloque 3)
 - **Owner:** Lau | **Día:** 5
 - **Objetivo:** UI operativa.
 - **Pasos:** listar pedidos, selector/botón de estado, refrescar tras cambio.
 - **Criterio:** flujo usable.
+- **Estado (22 dic 2026):** HECHO. El panel lista los pedidos de la fecha seleccionada (`GET /admin/orders?date=&page=1&page_size=100`), muestra estados en español, selector solo con transiciones permitidas que llama a `PATCH`, confirmación al cancelar y estadísticas Pedidos/Pendientes/Listos/Entregados. Tras cancelar se refrescan franjas y datos públicos. Sin `localStorage` para pedidos.
 
 ### E5-06 Responsive/mobile panel y checkout
 - **Owner:** Lau | **Día:** 5
@@ -379,22 +451,24 @@
 - **Objetivo:** definir estándar mínimo.
 - **Checklist:** labels, `alt`, foco visible, orden tab, mensajes de error, botones 44px aprox, contraste, zoom móvil.
 
-### E6-02 Conectar home a datos reales
+### E6-02 Conectar home a datos reales - HECHO
 - **Owner:** Lau | **Día:** 3
 - **Objetivo:** menú público desde API.
 - **Pasos:** fetch menú/slots, render, manejar vacío/error.
+- **Estado:** HECHO con `loadMenu()` / `loadSlots()` en `front/js/app.js` (módulo ES). El menú de la API se fusiona con el catálogo local por nombre para mostrar imagen y descripción; `#pickupTime` usa el `slot_id` real. `404 MENU_NOT_FOUND` → estado EMPTY.
 
 ### E6-03 Mejorar labels/errores
 - **Owner:** Ale/Lau | **Días:** 2–5
 - **Objetivo:** formularios accesibles.
 - **Pasos:** asociar `label for`, `aria-describedby`, mensajes claros.
 
-### E6-04 Estados carga/vacío/error
+### E6-04 Estados carga/vacío/error - HECHO
 - **Owner:** Lau | **Días:** 5–6
 - **Objetivo:** UX robusta.
 - **Pasos:** componentes/funciones para loading, empty, retry.
+- **Estado:** HECHO — `UIState` (`IDLE/LOADING/SUCCESS/EMPTY/ERROR`) en `front/js/ui/states.js`, helpers `renderLoading()` / `renderError()` / `renderEmpty()` en `front/js/ui/components.js`, estilos skeleton/error/empty en `styles.css` y `front/assets/empty-box.svg` para el estado vacío.
 
-### E6-05 Mitigar cold start
+### E6-05 Mitigar cold start - HECHO
 - **Owner:** Lau | **Día:** 6
 - **Objetivo:** tolerar free tier.
 - **Pasos:**
@@ -403,6 +477,7 @@
   3. Reintentar con backoff (ej. 2s, 4s, 8s, máx N intentos).
   4. Mostrar botón “Reintentar”.
 - **Criterio:** usuario no ve pantalla rota sin explicación.
+- **Estado:** HECHO en Bloque 4 — `waitForServer()`/`pingHealth()` en `front/js/app.js` (4 intentos, backoff 2s/4s/8s, timeout 8s por intento, banner global `#serverBanner` con botón Reintentar, sin error definitivo mientras espera). `api.health()` en `client.js` va sin token y no toca sesiones. El mock simula cold start con `MOCK_HEALTH_FAIL_TIMES` y `MOCK_HEALTH_DELAY_MS`. Verificado en Chrome headless (19 checks) y en `docs/GUIA_PRUEBAS_MANUALES.md` §2.
 
 ### E6-06 Pulido visual final
 - **Owner:** Lau | **Día:** 7
@@ -425,13 +500,19 @@
 - **Owner:** Vanya/Zeth
 - **Casos:** solicita código; verifica correcto; expirado; intentos excedidos; código reutilizado.
 
-### E7-03 Test total server-side
+### E7-03 Test total server-side - HECHO
 - **Owner:** Zeth
 - **Casos:** payload con precio alterado no cambia total; total coincide con BD.
+- **Estado:** HECHO — `orders/PriceServerSideTest.java` (6 tests). Fija tres garantías: (1) `CreateOrderRequest` **no tiene campos de precio** (ni en los componentes del record ni en el JSON serializado), (2) el total sale de `price_override` → `base_price` de la BD — con un `"price": 1, "total": 9999` en el body el total sigue siendo el correcto — y (3) `response.total()` es idéntico al `orders.total` guardado, con `status=PENDING` y `pickup_time` del slot.
 
-### E7-04 Tests validaciones
+### E7-04 Tests validaciones - HECHO
 - **Owner:** Zeth
 - **Casos:** qty 0/-1/decimal grande, pedido vacío, slot bloqueado, fecha inválida.
+- **Estado (43 tests verdes):** todos los casos cubiertos.
+  - **Slot bloqueado / sin cupo, fecha pasada, stock insuficiente, menú no publicado, producto fuera del menú, producto repetido, fecha mal formada** → `OrderServiceTest` (7) y `PickupSlotServiceTest` (7).
+  - **`quantity` 0 / -1, pedido sin items, item sin producto ni cantidad, sin `slot_id`, nota de 501 caracteres** → `CreateOrderRequestTest` (8), con Bean Validation real (`Validation.buildDefaultValidatorFactory()`), incluido un caso de control que **sí** pasa sin violaciones.
+  - **Fecha ausente y fecha con formato inválido** → `GlobalExceptionHandlerTest` (4): `400 INVALID_DATE` para ambas, más `400 VALIDATION_ERROR` cuando el parámetro que falla no es `date`, y verificación de que la respuesta es el JSON del contrato **sin stacktrace**.
+- **Nota:** el caso "decimal grande" queda cubierto por `@Min(1)` sobre `Integer` — un decimal ni siquiera deserializa (`400 VALIDATION_ERROR` por `HttpMessageNotReadableException`, cubierto en `GlobalExceptionHandler.handleUnreadable`).
 
 ### E7-05 Integración flujos críticos
 - **Owner:** Zeth
@@ -453,27 +534,30 @@
 
 ## E8 · Deploy y cierre
 
-### E8-01 Definir plataforma free
+### E8-01 Definir plataforma free - DECIDIDO
 - **Owner:** Zeth
 - **Criterios:** 0 MXN, soporta Java 21/Gradle/Docker, env vars, fácil redeploy.
+- **Decidido (26 dic 2026):** Cloudflare Pages (front estático) + Render Free Web Service (API Docker) + Neon (PostgreSQL) + Flyway (migraciones).
 
 ### E8-02 Deploy sencillo
 - **Owner:** Zeth
 - **Pasos:**
   1. Configurar env vars.
-  2. Conectar a Neon.
-  3. Desplegar API.
-  4. Desplegar front o servir estático.
+  2. Conectar a Neon (`DB_URL` pooled, `FLYWAY_URL` directo).
+  3. Desplegar API en Render (`backend/app/Dockerfile`, health check `/api/v1/health`).
+  4. Desplegar front en Cloudflare Pages (`front/`, Pages Function `functions/api/[[path]].js` con `API_ORIGIN`).
   5. Probar health y flujo.
 - **Fallback:** local impecable + guía.
+- **Estado:** configuración y guía listas en `docs/GUIA_DEPLOY.md`; falta ejecutar el deploy real con cuentas/credenciales.
 
 ### E8-03 Configurar env vars y health
 - **Owner:** Zeth/Vanya
 - **Variables:** DB, profile, secretos, email provider, CORS/origin.
 
-### E8-04 README demo
+### E8-04 README demo - HECHO (sin URL real aún)
 - **Owner:** Zeth/Ale
 - **Debe incluir:** requisitos, comandos local, migraciones/seed, usuarios demo, URL deploy, troubleshooting cold start.
+- **Estado:** `README.md` raíz actualizado con inicio rápido (mock y backend), tests, usuarios demo, Formspree, cold start, licencias y enlace a `docs/GUIA_DEPLOY.md` (Cloudflare Pages + Render + Neon + Flyway, Dockerfile, env vars y Pages Function proxy) y `docs/GUIA_PRUEBAS_MANUALES.md`. Falta la URL del deploy real (bloqueado por credenciales/cuenta).
 
 ### E8-05 Ensayo final demo
 - **Owner:** Todos
@@ -499,10 +583,13 @@
 | Deploy | Zeth | Vanya/Lau |
 
 ## Checklist final
-- [ ] Menú público visible.
-- [ ] Pedido pickup creado con total correcto.
-- [ ] OTP cliente funcional (híbrido).
-- [ ] Admin protegido y operativo.
-- [ ] Tests críticos verdes.
-- [ ] Mobile/accesibilidad básica revisada.
-- [ ] Demo local/deploy lista.
+- [x] Menú público visible. *(contra el mock y backend local; falta E2E con credenciales de Neon)*
+- [x] Pedido pickup creado con total correcto. *(contra el mock y backend local; falta E2E con credenciales de Neon)*
+- [x] OTP cliente funcional. *(backend Bloque 1 + checkout Bloque 3; probado contra el mock)*
+- [x] Admin protegido y operativo. *(backend Bloque 2 + panel real Bloque 3: E3-03, E3-04, E5-04, E5-05)*
+- [x] Tests críticos verdes. *(**133 tests en 18 clases**, incluido H2 + MockMvc: Bloques 1 y 2)*
+- [ ] Mobile/accesibilidad básica revisada. *(checklist para correr en `docs/GUIA_PRUEBAS_MANUALES.md` §6; E6-01 / E6-07)*
+- [ ] Demo local/deploy lista. *(Bloque 4: cold start E6-05, Formspree validado, Dockerfile/PORT y guías listas; faltan ID real de Formspree y deploy real con credenciales)*
+- [ ] E2E real contra Neon ejecutado. *(guía actualizada en `docs/GUIA_E2E_NEON.md`; falta correrla con credenciales)*
+- [x] Guía de pruebas manuales consolidada. *(`docs/GUIA_PRUEBAS_MANUALES.md`: mock, backend real, cold start, Formspree, panel, sesiones y móvil)*
+- [x] Cold start E6-05 implementado y verificado contra el mock. *(banner, backoff 2/4/8 s, Reintentar; 19 checks Chrome headless + 40 regresión + 66 mock API)*

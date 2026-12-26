@@ -225,7 +225,13 @@ paths:
                 items:
                   $ref: '#/components/schemas/PickupSlot'
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: Fecha ausente o mal formada (INVALID_DATE) u otro parámetro inválido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
 
   /orders:
     post:
@@ -243,6 +249,10 @@ paths:
               $ref: '#/components/schemas/CreateOrderRequest'
             example:
               slot_id: 1
+              customer_name: Mariana López
+              customer_phone: 5512345678
+              customer_email: mariana@ejemplo.com
+              note: Sin azúcar extra, por favor
               items:
                 - product_id: 10
                   quantity: 1
@@ -264,14 +274,28 @@ paths:
                 order_public_id: 123e4567-e89b-12d3-a456-426614174000
                 status: PENDING
                 total: 450.0
+                pickup_time: '14:00:00'
+                message: '¡Pedido confirmado!'
         '400':
-          description: Stock insuficiente o slot lleno
+          description: >
+            Datos inválidos (VALIDATION_ERROR), producto fuera del menú
+            (PRODUCT_NOT_FOUND) o repetido en items (DUPLICATE_PRODUCT)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Slot inexistente o sin menú publicado para esa fecha
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
 
   /orders/mine:
     get:
@@ -592,6 +616,23 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: >
+        Conflicto con el estado actual del servidor: el payload es válido pero
+        otro cliente tomó el cupo o el stock cambió (SLOT_FULL,
+        INSUFFICIENT_STOCK, INVALID_STATUS_TRANSITION, CAPACITY_BELOW_CURRENT).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnprocessableEntity:
+      description: >
+        Petición correcta que incumple una regla de negocio
+        (INVALID_DATE con una fecha bien formada pero en el pasado).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     TooManyRequests:
       description: Demasiadas solicitudes
       content:
@@ -650,6 +691,7 @@ components:
         - MENU_NOT_FOUND
         - ORDER_NOT_FOUND
         - SLOT_NOT_FOUND
+        - NOT_FOUND
         - RATE_LIMITED
         - INTERNAL_ERROR
         - SERVICE_UNAVAILABLE
@@ -830,11 +872,36 @@ components:
 
     CreateOrderRequest:
       type: object
-      required: [slot_id, items]
+      required: [slot_id, customer_email, items]
       properties:
         slot_id:
           type: integer
           format: int64
+        customer_name:
+          type: string
+          maxLength: 120
+          description: Nombre de quien recoge. Se guarda como snapshot en el pedido.
+          example: Mariana López
+        customer_phone:
+          type: string
+          maxLength: 20
+          description: Teléfono de contacto. Se guarda como snapshot en el pedido.
+          example: 5512345678
+        customer_email:
+          type: string
+          format: email
+          maxLength: 255
+          description: |
+            Identifica al cliente. Es obligatorio mientras no exista login de
+            cliente (OTP): sin sesión no hay otra forma de atribuir el pedido.
+            Con sesión activa el backend usa el usuario autenticado e ignora
+            este campo.
+          example: mariana@ejemplo.com
+        note:
+          type: string
+          maxLength: 500
+          description: Nota opcional para el obrador.
+          example: Sin azúcar extra, por favor
         items:
           type: array
           minItems: 1
@@ -855,6 +922,14 @@ components:
           description: Total del pedido en MXN
           multipleOf: 0.01
           example: 450.0
+        pickup_time:
+          type: string
+          description: Hora de recolección reservada (campo extra, no obligatorio).
+          example: '14:00:00'
+        message:
+          type: string
+          description: Mensaje para la pantalla de confirmación (campo extra).
+          example: '¡Pedido confirmado!'
 
     CustomerOrderListItem:
       type: object

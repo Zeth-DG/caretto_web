@@ -1,3 +1,18 @@
+// ══════════════════════════════════════════════════════════════════════
+// ARCHIVADO — NO SE CARGA
+// ══════════════════════════════════════════════════════════════════════
+// Por qué está aquí:
+//   * index.html solo carga js/app.js y js/views/loginAdmin.js; nadie
+//     importa este archivo.
+//   * Definía window.reintentarMenu, que CHOCABA con el que define app.js
+//     (línea ~290). Si algún día se cargara a la vez, uno pisaría al otro.
+//   * La carga real del menú vive en loadMenu() de js/app.js, con los
+//     estados IDLE/LOADING/SUCCESS/EMPTY/ERROR.
+//
+// Se conserva como referencia de cómo se usaban UIState + renderLoading/
+// renderError/renderEmpty. Si se decide reutilizarlo, hay que renombrar
+// window.reintentarMenu y cablearlo en index.html.
+// ══════════════════════════════════════════════════════════════════════
 // js/views/home.js
 import { api } from '../api/client.js';
 import { UIState } from '../ui/states.js';
@@ -29,7 +44,13 @@ export async function cargarMenu() {
         }
     } catch (error) {
         // 4. MANEJAMOS EL ERROR
-        currentState = UIState.ERROR;
+        // 404 MENU_NOT_FOUND no es un fallo: es "hoy no hay menú publicado",
+        // el mismo caso que el contrato documenta en GET /menu/today.
+        if (error?.code === 'MENU_NOT_FOUND' || error?.status === 404) {
+            currentState = UIState.EMPTY;
+        } else {
+            currentState = UIState.ERROR;
+        }
         console.error(error); // Para debugear
         // Aquí podrías guardar el error.message para mostrarlo
     } finally {

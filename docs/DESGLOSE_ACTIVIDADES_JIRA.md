@@ -1,9 +1,95 @@
-# Caretto · Desglose de actividades por desarrolladora (Jira)
+﻿# Caretto · Desglose de actividades por desarrolladora (Jira)
 
 **Proyecto:** Caretto MVP demo  
 **Periodo:** 4–10 dic 2026 (7 días)  
 **Objetivo demo:** menú público + pedido normal pickup + panel admin (menú/horarios/pedidos)  
 **Stack:** Front HTML/CSS/JS/Bootstrap · Back Java 21 + Spring Boot 3 + Gradle + Spring Security · BD PostgreSQL (Neon)
+
+## 0. Estado real (10 dic 2026) — verificado en el repo
+
+> Esta sección describe **lo que hay hoy**, no lo que estaba planificado.
+> El plan diario de abajo (§4) se mantiene como histórico; esta tabla manda
+> para decidir qué se puede cerrar.
+
+**Rama:** `moscas` (`6c2f2f5`) · **Suite:** 43 tests verdes · **E2E manual:** 100% ejecutado
+
+| Épica | Estado | Qué hay hoy | Qué falta / bloqueo | Owner |
+|---|---|---|---|---|
+| **E1** Setup y arquitectura | ✅ **Cerrable** | 4 controllers (`health`, `menu`, `pickup-slots`, `orders`), Flyway V1–V4, `openapi.yaml` + `api-design.md`, perfiles `dev/prod` | — | Zeth |
+| **E2** Autenticación y seguridad | ❌ **Bloqueada** | `SecurityConfig`, entidad `AuthOtpCode` + repositorio | `AuthController`, OTP service (hash/TTL/intentos/uso único), `GET /auth/me`, `POST /auth/logout`, login admin, `EmailService` | **Vanya** |
+| **E3** Menú y horarios | ✅ **Cerrable** | `GET /menu/today` (404 `MENU_NOT_FOUND`), `GET /pickup-slots?date=` (400/422 `INVALID_DATE`), seed V4, `is_blocked` omitido | Publicación/bloqueo **admin** (va en E5) | Zeth |
+| **E4** Pedido normal pickup | ✅ **Cerrable** | `POST /orders` transaccional, total server-side, matriz 10/10 de errores (400/404/409/422) | Auth de cliente (va en E2 → sale el `permitAll` temporal) | Zeth |
+| **E5** Panel admin | ❌ **Bloqueada** | — | **No existen controladores `admin/**`**: listar/cambiar estado de pedidos, editar/publicar menú, bloquear franjas | **Vanya** |
+| **E6** Front integración y UX | ⚠️ **Parcial** | `loadMenu()`/`loadSlots()` con estados EMPTY/ERROR/SUCCESS, cold start + retry, responsive (3 tarjetas → 1 col), logo header, footer, favicon, clic del logo | **Formspree** (`front/index.html:379` → `TU_ID_AQUI`), checkout OTP y login admin (dependen de E2) | Lau / Zeth |
+| **E7** Pruebas y calidad | ⚠️ **Parcial** | **43 tests verdes** en 8 clases; **E2E manual §2.1–§2.6 + §3 ejecutado al 100%** (matriz 10/10, `POST /orders` sin 401, `/admin/orders` 401 JSON, front en modo proxy) | `H2` no está en `build.gradle` (E7-05); tests de auth/admin no existen porque los endpoints no existen | Zeth / Ale |
+| **E8** Deploy y cierre | ⚠️ **Parcial** | Guías completas (`GUIA_CORRER_BACKEND.md`, `GUIA_E2E_NEON.md`), README con licencias de fuentes | Deploy a plataforma free con env vars; **ID de Formspree** | Zeth |
+
+### Bloqueos externos (no se pueden cerrar desde esta rama)
+
+1. **OTP + login admin + `/auth/me` + `logout`** → Vanya (E2). Mientras no exista, `POST /orders` queda en `permitAll` **temporal** con `customer_email` en el body.
+2. **Endpoints `admin/**`** → Vanya (E5).
+3. **ID de Formspree** → lo aporta el usuario (único pendiente del front que no depende de código).
+
+### Actualización 22 dic 2026 — Bloque 1 (E7-05 + E2) implementado
+
+- **E7-05 cerrado:** `./gradlew test` corre contra H2 en memoria (`application-test.yml` + copias H2 de V1--V7 en `src/test/resources/db/migration-h2`). **83 tests verdes**, sin credenciales de Neon.
+- **E2 implementado (backend):**
+  - `POST /api/v1/auth/admin/login` (BCrypt + rate limit 5 fallos/15 min -> 429)
+  - `POST /api/v1/auth/customer/request-code` y `verify-code` (OTP 6 dígitos hasheado con BCrypt, TTL 10 min, uso único, máx. 5 intentos, cooldown 60 s, máx. 5 solicitudes/15 min, respuesta genérica)
+  - `GET /api/v1/auth/me` y `POST /api/v1/auth/logout` (JWT HS256 stateless)
+  - `EmailService`: `mock` en dev/test (log opcional) y `resend` en prod por env vars
+  - `SecurityConfig`: JWT filter; `/api/v1/admin/**` exige `ROLE_ADMIN` (401 sin token / 403 rol insuficiente); `POST /orders` ya NO está en `permitAll`
+  - Migración **V7** (`auth_otp_codes.code` a VARCHAR(255) para el hash, + `attempts` y `created_at`)
+- **Siguiente:** Bloque 2 (endpoints `admin/**`), Bloque 3 (cablear panel admin y exigir OTP en checkout del front), Bloque 4 (deploy).
+
+### Actualización 22 dic 2026 — Bloque 2 (E5/E3 admin) implementado
+
+- **E5 implementado (backend):**
+  - `GET /api/v1/admin/orders?date=&status=&page=&page_size=` (paginado 1-based, `page_size` 20 por defecto, máx. 100, orden `created_at DESC, id DESC`, filtros opcionales por fecha del slot y estado)
+  - `PATCH /api/v1/admin/orders/{publicId}/status` con la tabla de transiciones (`PENDING→PREPARING|CANCELLED`, `PREPARING→READY|CANCELLED`, `READY→PAID|CANCELLED`, `PAID→DELIVERED`; `DELIVERED`/`CANCELLED` finales). Al cancelar se libera 1 cupo del slot (`current_orders` con piso 0, bloqueo pesimista compartido con `POST /orders`), análogo a que los cancelados no consumen stock.
+  - `GET /api/v1/admin/menu/{date}` (404 `MENU_NOT_FOUND`) y `PUT /api/v1/admin/menu/{date}` (reemplazo completo idempotente; crea el `menu_day` si no existía; valida duplicados `DUPLICATE_PRODUCT`, inexistentes `PRODUCT_NOT_FOUND`, `stock_limit >= 0`, `price_override > 0` con máx. 2 decimales; items ordenados por nombre de producto; lista vacía permitida)
+  - `GET /api/v1/admin/pickup-slots?date=` (incluye bloqueados, `date` obligatoria) y `PATCH /api/v1/admin/pickup-slots/{slotId}` (`max_capacity`/`is_blocked`, al menos uno, 404 `SLOT_NOT_FOUND`)
+  - DTOs snake_case en `com.caretto.app.admin`, `created_at` con offset CDMX (-06:00)
+- **Criterio 400 vs 409:** se siguió `api-design.md` §5.4/§5.6 y las respuestas declaradas en `openapi.yaml`: `INVALID_STATUS_TRANSITION` y `CAPACITY_BELOW_CURRENT` responden **400**. La tabla general de códigos y el schema `Conflict` mencionan 409; queda documentado como inconsistencia del contrato a unificar.
+- **Tests:** **133 tests verdes** (50 nuevos: unitarios de los 3 services admin, contrato de serialización e integración MockMvc + H2 + JWT real cubriendo filtros, paginación, transiciones, cancelación, menú, slots y 401/403).
+- **Siguiente:** Bloque 3 (cablear panel admin del front a la API real y exigir OTP en checkout), Bloque 4 (E2E/deploy).
+
+### Actualización 22 dic 2026 — Bloque 3 (front admin + OTP) implementado
+
+- **Checkout con OTP obligatorio:** `front/js/app.js` exige `isVerifiedEmail(email)` antes de llamar a `POST /orders`; se eliminó el fallback que degradaba a "solo correo" ante un 404. Cambiar el correo descarta el token de cliente (`clearCustomerToken`). Un 401 de `/orders` limpia la sesión de cliente (`caretto.customer.*`), dispara `caretto:customer-session-expired` y muestra "Tu verificación expiró. Solicita un nuevo código."
+- **Sesiones separadas en `client.js`:** token de admin para `/admin/**`, `/auth/me` y `/auth/logout`; token de cliente para `/orders` y `/auth/customer/**`. Un 401 por rol limpia su sesión y emite el evento correspondiente (sin tocar el login ni el verify-code).
+- **Panel admin real (sin `localStorage`):** fecha seleccionable (por defecto hoy en CDMX); pedidos con `GET /admin/orders?date=&page=1&page_size=100`, estados en español, selector solo con transiciones permitidas vía `PATCH /admin/orders/{id}/status`, confirmación al cancelar y estadísticas Pedidos/Pendientes/Listos/Entregados; menú con `GET`/`PUT /admin/menu/{date}` (incluir producto, `stock_limit`, `price_override`, publicado/borrador; 404 `MENU_NOT_FOUND` permite crear el menú con el catálogo conocido); franjas con `GET /admin/pickup-slots` y `PATCH /admin/pickup-slots/{id}` (capacidad, bloquear/desbloquear y "Desbloquear todas"). Tras guardar/cancelar/bloquear se recargan los datos públicos.
+- **Pedido público sin restos de demo:** `stockOf` devuelve 0 si el menú ya cargó y el producto no está; se eliminaron `state.blocked`, `state.availability`, `LS.orders`, `seedOrders` y las franjas/estados simulados del panel.
+- **Mock alineado (`tools/dev-server.mjs`):** OTP de cliente (código de 6 dígitos impreso en la consola del servidor), auth obligatoria en `POST /orders`, endpoints `/admin/**` con auth ADMIN y estado en memoria, shapes del contrato (`total_items`/`total_pages`, `base_price`/`stock_limit`/`price_override`, `is_published`, `is_blocked`/`max_capacity`/`current_orders`, `created_at` con offset `-06:00`) y validación de fechas reales.
+- **Verificación:** backend sin cambios; **133 tests verdes**. Flujo del mock probado en API (66 comprobaciones: auth, OTP, pedidos, transiciones, cancelación con liberación de cupo/stock, menú, slots, errores y formas) y en Chrome headless contra el mock (40 comprobaciones: home, OTP y checkout, pedido visible en panel, transiciones y cancelación, edición/despublicado/republicado de menú, creación de menú en fecha sin menú, slots, desbloqueo masivo y sesiones expiradas de admin y cliente).
+- **Siguiente:** Bloque 4 (E6-05 cold start con `GET /health` en el front, ID de Formspree, E2E/deploy). Todo lo anterior sigue **sin commitear** en la rama `moscas`.
+
+### Actualización 22 dic 2026 — Bloque 4 (cold start, Formspree, deploy y guía manual) implementado
+
+- **E6-05 cold start en el front:** `front/js/app.js` consulta `GET /api/v1/health` al iniciar con 4 intentos y backoff 2 s / 4 s / 8 s (timeout 8 s por intento). Banner global `#serverBanner` en `front/index.html` + estilos en `styles.css`: a los ~1.2 s de espera o al primer fallo muestra “Despertando servidor, puede tardar unos segundos…” con botón **Reintentar ahora**; si se agotan los intentos pasa a error con **Reintentar**, sin mostrar error definitivo mientras espera. Al quedar listo carga menú, franjas y (si aplica) el panel. `api.health()` en `client.js` va sin token (`tokenRole: 'public'`) y no limpia sesiones.
+- **Mock cold start:** `tools/dev-server.mjs` añade `MOCK_HEALTH_FAIL_TIMES=N` (los N primeros `/health` devuelven 503) y `MOCK_HEALTH_DELAY_MS=ms` (retraso solo en `/health`).
+- **Formspree:** `initCotizacion()` valida que el `action` sea `https://formspree.io/f/<ID>` y no `TU_ID_AQUI`; sin ID real muestra aviso en rojo y no hace ningún POST. Con ID real mantiene envío, éxito en verde y error de red. Solo falta que el cliente aporte el ID real.
+- **Deploy (preparado, no ejecutado):** `backend/app/Dockerfile` (multi-stage Java 21, usuario no root) + `.dockerignore`; `application-prod.yml` con `server.port: ${PORT:8080}`; `docs/GUIA_DEPLOY.md` con variables de entorno, build local, Render/free tier, rewrite `/api/*` en Netlify/Vercel/Cloudflare y checklist. `README.md` raíz actualizado (inicio rápido mock/backend, tests, demo, Formspree, deploy, licencias).
+- **Documentación de pruebas:** nueva `docs/GUIA_PRUEBAS_MANUALES.md` (modos mock/backend, cold start CS-01…CS-08, Formspree FM-01…FM-05, cliente CL-01…CL-20, panel AD-01…AD-24, móvil/accesibilidad UX-01…UX-06). `docs/GUIA_E2E_NEON.md` actualizada al estado real: OTP + JWT de cliente en `POST /orders`, login admin y `admin/**` con 401/403, V1–V7, sin `permitAll` temporal.
+- **Documentación existente:** `docs/GUIA_CORRER_BACKEND.md` actualizada (rama `moscas`, V1–V7, variables JWT/email opcionales en dev, tests H2); los archivos de `docs/qa/KAN-*.md` quedaron marcados como históricos apuntando a `docs/GUIA_PRUEBAS_MANUALES.md`.
+- **Verificación:** backend sin cambios de código (133 tests siguen siendo la referencia); `node --check` OK; Chrome headless contra mock: **19 checks nuevos** (cold start con fallo y recuperación, error + Reintentar, Formspree placeholder/válido/red) + **40 checks de regresión** + **66 checks de API mock**, todo en verde.
+- **Pendientes externos:** ID real de Formspree; deploy real y E2E contra Neon con credenciales; commit de los Bloques 1–4 en la rama `moscas`.
+
+### Actualización 26 dic 2026 — Guía de deploy alineada a Cloudflare Pages + Render + Neon + Flyway
+
+- `docs/GUIA_DEPLOY.md` reescrita para el stack acordado: **front** estático en Cloudflare Pages (CDN global, sin build, output `front`), **API** en Render Free Web Service (Docker `backend/app/Dockerfile`, 512 MB / 750 h/mes, se suspende a los 15 min y despierta en ~1 min), **PostgreSQL** en Neon (pooled para la app, directo para Flyway) y **migraciones** con Flyway (`V1`–`V7` al arrancar, `ddl-auto: validate`, `clean-disabled`).
+- Nueva Pages Function `functions/api/[[path]].js`: proxy `/api/*` → `${API_ORIGIN}` por HTTPS para mantener el mismo origen sin CORS. La guía documenta que `_redirects` de Cloudflare Pages no permite proxy a dominios externos (corrige la indicación anterior de rewrite).
+- Notas de cold start con Render (~1 min): comportamiento del front (banner + 4 intentos con backoff 2/4/8 s + botón Reintentar), variable recomendada `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` para 512 MB, checklist y problemas comunes actualizados.
+- `README.md` actualizado para reflejar el stack y la Function.
+
+### Lo que SÍ se puede avanzar hoy
+
+- Cerrar los tickets de **E1, E3, E4** (flujo público completo, verificado contra Neon).
+- Avanzar **E7**: añadir `H2` a `build.gradle` y tests de los flujos que ya existen.
+- Avanzar **E8**: documentar/dar el deploy con env vars.
+- Cerrar el pendiente de **Formspree** en cuanto haya ID.
+
+---
 
 ## 1. Equipo y capacidad
 
@@ -202,3 +288,4 @@
 - [ ] Credenciales demo/admin listas.
 - [ ] URL deploy o pasos locales documentados.
 - [ ] Bugs críticos cerrados.
+
