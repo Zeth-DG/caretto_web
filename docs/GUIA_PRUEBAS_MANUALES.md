@@ -121,23 +121,23 @@ $env:MOCK_HEALTH_FAIL_TIMES="2"; node tools/dev-server.mjs
 
 ## 2. Pruebas de cold start (E6-05)
 
-**Qué debe hacer el front:** al cargar, llama a `GET /api/v1/health`; si falla o tarda, muestra **“Despertando servidor, puede tardar unos segundos…”** sin romper la pantalla; reintenta con backoff **2 s → 4 s → 8 s** (4 intentos en total); si se agotan, muestra error con botón **Reintentar**.
+**Qué debe hacer el front:** al cargar, llama a `GET /api/v1/health`; si falla o tarda, muestra **"Despertando servidor, puede tardar unos segundos."** sin romper la pantalla; reintenta con backoff **2 s → 4 s → 8 s → 10 s → 15 s…** (11 intentos en total, timeout de 10 s; ~2 min); si se agotan, muestra error con botón **Reintentar**.
 
 | ID | Escenario | Pasos | Resultado esperado | Estado |
 |---|---|---|---|---|
 | **CS-01** | Arranque normal | `node tools/dev-server.mjs`; abrir `http://localhost:5500` | No aparece el banner; el menú y las franjas cargan directo | [ ] |
 | **CS-02** | Cold start que despierta | `$env:MOCK_HEALTH_FAIL_TIMES="2"; node tools/dev-server.mjs`; abrir la app y recargar con caché desactivada | Aparece el banner amarillo “Despertando servidor, puede tardar unos segundos…” con botón **Reintentar ahora**; el menú **no** muestra error definitivo; a los ~6 s el banner desaparece y cargan los 4 productos | [ ] |
 | **CS-03** | Health lento | `$env:MOCK_HEALTH_DELAY_MS="3000"; node tools/dev-server.mjs` | Tras ~1.2 s aparece el banner de espera; cuando responde `/health`, desaparece y carga el menú | [ ] |
-| **CS-04** | Se agotan intentos + Reintentar | `$env:MOCK_HEALTH_FAIL_TIMES="4"; node tools/dev-server.mjs`; abrir la app | El banner pasa a rojo: “No pudimos conectar con el servidor…”; el botón cambia a **Reintentar**; el menú muestra error con su propio reintento | [ ] |
-| **CS-05** | Recuperación manual | Continuando CS-04, pulsa **Reintentar** en el banner | El 5.º `/health` responde 200: banner desaparece y cargan menú/franjas sin recargar la página | [ ] |
-| **CS-06** | Error permanente | `$env:MOCK_FAIL="500"; node tools/dev-server.mjs`; abrir la app y esperar ~14 s | Banner rojo y menú en error; al pulsar **Reintentar** sigue fallando (comportamiento esperado con `MOCK_FAIL`) | [ ] |
+| **CS-04** | Se agotan intentos + Reintentar | `$env:MOCK_HEALTH_FAIL_TIMES="11"; node tools/dev-server.mjs`; abrir la app y esperar ~2 min | El banner pasa a rojo: "No pudimos conectar con el servidor."; el botón cambia a **Reintentar**; el menú muestra error con su propio reintento | [ ] |
+| **CS-05** | Recuperación manual | Continuando CS-04, pulsa **Reintentar** en el banner | El 12.º `/health` responde 200: banner desaparece y cargan menú/franjas sin recargar la página | [ ] |
+| **CS-06** | Error permanente | `$env:MOCK_FAIL="500"; node tools/dev-server.mjs`; abrir la app y esperar ~2 min | Banner rojo y menú en error; al pulsar **Reintentar** sigue fallando (comportamiento esperado con `MOCK_FAIL`) | [ ] |
 | **CS-07** | Reintentar durante la espera | Con `MOCK_HEALTH_FAIL_TIMES="2"` y el banner amarillo visible, pulsa **Reintentar ahora** | Se cancela la espera pendiente y se lanza un nuevo intento inmediato; no quedan dos ciclos duplicados | [ ] |
 | **CS-08** | Backend real apagado | Modo B con `API_PROXY`, pero detén Spring y recarga la app | Banner de espera y luego error; al levantar Spring y pulsar **Reintentar**, la app se recupera | [ ] |
 
 **Notas de inspección (DevTools → Network):**
 
 - `GET /api/v1/health` **no** lleva cabecera `Authorization` (es público; no debe tocar sesiones).
-- Secuencia esperada de tiempos: intento 1 → +2 s → intento 2 → +4 s → intento 3 → +8 s → intento 4.
+- Secuencia esperada de tiempos: intento 1 → +2 s → intento 2 → +4 s → intento 3 → +8 s → intento 4 → +10 s → intento 5 → +15 s… (hasta 11 intentos, ~2 min).
 - En consola puede haber errores de red esperados cuando `/health` devuelve 503; no debe haber `Uncaught`/errores de JS.
 
 ---

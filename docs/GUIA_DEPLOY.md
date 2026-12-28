@@ -55,13 +55,12 @@ Lo que hace el front al cargar (`front/js/app.js`, E6-05):
 
 1. Llama a `GET /api/v1/health` (público, sin token) antes de pedir menú, franjas o panel.
 2. Mientras espera o si falla, muestra el banner amarillo **“Despertando servidor, puede tardar unos segundos…”** con botón **Reintentar ahora**; no pinta errores definitivos de menú/franjas.
-3. Reintenta con backoff **2 s → 4 s → 8 s** (4 intentos en total, timeout de 8 s por intento).
-4. Si se agotan, muestra banner rojo **“No pudimos conectar con el servidor…”** con botón **Reintentar** y estados de error con reintento en menú/franjas/panel.
+3. Reintenta con backoff creciente **2 s → 4 s → 8 s → 10 s → 15 s…** (11 intentos en total, timeout de 10 s por intento; espera automática de ~2 min en total).
+4. Si se agotan (~2 min), muestra banner rojo **"No pudimos conectar con el servidor."** con botón **Reintentar** y estados de error con reintento en menú/franjas/panel.
 5. Cuando `/health` responde `200 {"status":"ok"}`, oculta el banner y carga menú, franjas y (si aplica) el panel.
 
-**Qué esperar con Render:** como el despertar real ronda ~1 minuto, es normal que los 4 intentos automáticos (~14 s si Render responde 503 al instante, hasta ~45 s si las peticiones se quedan esperando) se agoten antes de que termine de arrancar. En ese caso pulsa **Reintentar** en el banner (o recarga) pasados unos segundos; el siguiente `/health` ya responderá 200 y la app cargará normalmente. No es un bug: es el cold start del plan Free.
+**Qué esperar con Render:** el despertar real ronda ~1 minuto (a veces 60–90 s si además despierta Neon). Con la ventana automática de ~2 min el front debe recuperarse solo cuando Render termina de arrancar, sin pulsar **Reintentar** ni hacer `curl` previo. Si aun así pasados ~2 min sigue en rojo, pulsa **Reintentar** (o revisa DevTools → Network: un `500 API_ORIGIN_MISSING` o `502 SERVICE_UNAVAILABLE` persistente indica problema de configuración/proxy, no solo cold start).
 
-> **Opcional:** si quieres que el front espere automáticamente ~1 minuto sin pulsar Reintentar, amplía `HEALTH` en `front/js/app.js` (por ejemplo más intentos y backoff más largo, p. ej. `attempts: 6`, `backoffMs: [2000, 4000, 8000, 16000, 30000]`). La guía y las pruebas actuales documentan la configuración de 4 intentos (2/4/8 s).
 
 ---
 
@@ -274,8 +273,10 @@ El front es estático (`front/`) y no necesita build. La comunicación con Rende
 
 ### 6.1 Crear el proyecto
 
-1. En el dashboard de Cloudflare: **Workers & Pages → Create → Pages → Connect to Git**.
+1. En el dashboard de Cloudflare: **Workers & Pages → Create application** → baja al enlace **Looking to deploy Pages? Get started** (o abre directo `https://dash.cloudflare.com/?to=/:account/workers-and-pages/create/pages`) → **Import an existing Git repository → Get started**. No uses el flujo “From Git repository” de la pantalla de Workers: crea un Worker con assets estáticos que no acepta variables ni ejecuta `functions/`.
 2. Selecciona el repositorio `Zeth-DG/caretto_web` y la rama (`moscas` o la de demo).
+
+> **Importante — debe ser un proyecto Pages, no un Worker:** si en su lugar creas un **Worker** (aunque sea “static assets”/solo assets), el dashboard muestra el error `Variables cannot be added to a Worker that only has static assets.` y no despliega `functions/api/[[path]].js`. En ese caso borra ese Worker y crea un proyecto **Pages** conectado a Git. Un Worker con assets requiere un script propio (p. ej. `wrangler`) y no es la configuración de esta guía.
 3. Configura el build:
    - **Framework preset:** `None`
    - **Build command:** vacío (no hay build)
@@ -343,7 +344,7 @@ En el navegador (DevTools → Network): las peticiones salen a `https://<proyect
 - [ ] `API_ORIGIN` configurado en Production y Preview apuntando a `https://<tu-api>.onrender.com`.
 - [ ] `functions/api/[[path]].js` desplegado; `https://<proyecto>.pages.dev/api/v1/health` → `200`.
 - [ ] Formspree con ID real en `front/index.html` y redeploy.
-- [ ] Cold start: dejar dormir Render >15 min, abrir el front, ver el banner “Despertando servidor…”, esperar ~1 min y pulsar **Reintentar** si hizo falta; menú/franjas cargan.
+- [ ] Cold start: dejar dormir Render >15 min, abrir el front, ver el banner “Despertando servidor…”, esperar hasta ~1–2 min sin pulsar nada; menú/franjas cargan solos (si pasados ~2 min sigue en error, pulsar **Reintentar**).
 - [ ] Recorrido manual completo según `docs/GUIA_PRUEBAS_MANUALES.md` (modo B/deploy).
 - [ ] Se cambió la contraseña demo del admin (`admin@caretto.com / Admin123!`) si el entorno queda público.
 
@@ -362,10 +363,12 @@ En el navegador (DevTools → Network): las peticiones salen a `https://<proyect
 | Flyway: `checksum mismatch` | Se editó una migración ya aplicada | No edites `V1`–`V7`; crea una migración nueva (`V8`) y corrige el historial solo con apoyo del equipo |
 | `password authentication failed` | `DB_PASSWORD`/usuario mal copiados | Revisa las variables en Render y que la contraseña de Neon esté vigente |
 | La API se reinicia por memoria en Render | JVM usando más de 512 MB | Define `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` y revisa logs |
-| Render devuelve 502/503/timeout en la primera petición | Cold start del plan Free (~1 min) o despliegue aún arrancando | Espera/repite; el front muestra el banner y reintenta; revisa **Logs** en Render |
+| Render devuelve 502/503/timeout en la primera petición | Cold start del plan Free (~1 min) o despliegue aún arrancando | Espera; el front muestra el banner y reintenta hasta ~2 min; si persiste, pulsa **Reintentar** y revisa **Logs** en Render |
+| El front queda en error y solo carga haciendo `curl` antes | Render dormido tarda más que la ventana de reintentos del front | Con `HEALTH` actual (~2 min) debe recuperarse solo; verifica que el deploy de Pages tenga el `app.js` nuevo (`Ctrl + Shift + R`) |
 | El front muestra `404` en `/api/...` | No se desplegó la Function o `API_ORIGIN` está vacío/mal | Verifica que exista `functions/api/[[path]].js` en la raíz del repo, que el root de Pages sea la raíz (no `front`) y que `API_ORIGIN` no tenga `/` final |
 | `500 API_ORIGIN_MISSING` | Falta la variable en Cloudflare Pages | Configura `API_ORIGIN` en Production y Preview y vuelve a desplegar |
 | `_redirects` con Render no hace nada | Cloudflare Pages no permite proxy a dominios externos | Usa la Pages Function incluida |
+| `Variables cannot be added to a Worker that only has static assets.` (y “Another variable with this name already exists in this worker”) | El proyecto se creó como **Worker con static assets**, no como **Pages**; los Workers solo de assets no aceptan variables de entorno ni ejecutan Pages Functions | Crea un proyecto **Pages** conectado a Git (Workers & Pages → Create → Pages → Connect to Git, root raíz del repo, output `front`) y configura `API_ORIGIN` en Production y Preview; borra el Worker antiguo |
 | Error de CORS en consola | El front está llamando directo a `onrender.com` desde otro dominio | Vuelve a usar `/api/v1` relativo (Pages Function); no cambies `API_URL` |
 | El correo OTP no llega en prod | `EMAIL_PROVIDER=resend` sin claves o remitente no verificado | Configura `EMAIL_API_KEY` y `EMAIL_FROM` en Render/Resend |
 | El modal de cotización no envía | Sigue `TU_ID_AQUI` en `front/index.html` | Coloca el ID real de Formspree y redeploy |

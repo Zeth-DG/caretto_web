@@ -27,11 +27,13 @@ import { renderLoading, renderError, renderEmpty } from './ui/components.js';
   };
 
   // E6-05: tolerancia al cold start de planes free (Render/Fly/Railway...).
-  // Intento inicial inmediato + reintentos con backoff 2s, 4s y 8s.
+  // Intento inicial inmediato + reintentos con backoff creciente hasta ~2 min:
+  // Render Free puede tardar ~60-90 s en despertar y antes el front se rendía
+  // a los ~14-46 s, dejando el banner rojo aunque la API ya estuviera lista.
   const HEALTH = {
-    attempts: 4,
-    backoffMs: [2000, 4000, 8000],
-    timeoutMs: 8000,
+    attempts: 11,
+    backoffMs: [2000, 4000, 8000, 10000, 15000, 15000, 15000, 15000, 15000, 15000],
+    timeoutMs: 10000,
   };
 
   // Mismos productos y precios que el seed V4 y que el mock de la API.
