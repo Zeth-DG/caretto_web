@@ -7,7 +7,7 @@
 - **Base de datos** → **Neon** (PostgreSQL gestionado, esquema separado del cómputo).
 - **Migraciones** → **Flyway** (versiona y aplica el esquema al arrancar Spring Boot).
 
-> **Estado (26 dic 2026):** la configuración está lista en el repo (`backend/app/Dockerfile`, `application-prod.yml`, `functions/api/[[path]].js`, cold start en el front), pero **no se ha ejecutado un deploy real** porque requiere la cuenta/plataforma y las credenciales de Neon/Resend. Esta guía es el paso a paso para hacerlo.
+> **Estado (28 dic 2026):** backend en Render + base de datos en Neon ya desplegados y verificados (`/api/v1/health` → `200 {"status":"ok"}`). Esta guía incluye el paso a paso, los errores reales encontrados durante el deploy y cómo publicar el menú del día. El frontend en Cloudflare Pages y el ID real de Formspree se configuran en §6 y §6.3.
 
 ---
 
@@ -75,15 +75,28 @@ Lo que hace el front al cargar (`front/js/app.js`, E6-05):
    | Runtime de Spring (Hikari) | `DB_URL` | **Pooled**: contiene `-pooler` en el host |
    | Migraciones Flyway | `FLYWAY_URL` | **Directo**: sin `-pooler` |
 
-3. Convierte las cadenas a formato JDBC (la app usa el driver de PostgreSQL):
+3. Convierte las cadenas a formato JDBC (la app usa el driver de PostgreSQL). Neon muestra una URI tipo:
 
    ```text
-   jdbc:postgresql://<host-pooler>.neon.tech:5432/<db>?sslmode=require
-   jdbc:postgresql://<host-directo>.neon.tech:5432/<db>?sslmode=require
+   postgresql://neondb_owner:<password>@<host>.neon.tech/<db>?sslmode=require
    ```
 
+   Para Spring/Flyway:
+
+   - Cambia el prefijo a **`jdbc:postgresql://`**.
+   - **Quita** `usuario:contraseña@` de la URL: van aparte en `DB_USERNAME` y `DB_PASSWORD`.
+   - Usa el host **pooled** (`-pooler`) para `DB_URL` y el **directo** (sin `-pooler`) para `FLYWAY_URL`.
+   - Conserva `:5432`, el nombre de la base y `?sslmode=require`.
+
+   ```text
+   DB_URL=jdbc:postgresql://<host-pooler>.neon.tech:5432/<db>?sslmode=require
+   FLYWAY_URL=jdbc:postgresql://<host-directo>.neon.tech:5432/<db>?sslmode=require
+   ```
+
+   > La URL debe empezar con `jdbc:postgresql://` y terminar exactamente con `?sslmode=require` (sin `sslmode=` vacío, sin comillas y sin espacios al final). Si copias la URI de Neon sin convertirla, Flyway falla con `'url' must start with "jdbc"`; si queda un `sslmode=` vacío, el driver falla con `Invalid sslmode value:`.
+
 4. Usuario y contraseña son los del rol de Neon (normalmente `neondb_owner` y su password). **No** subas estos datos al repo.
-5. **No** crees tablas ni inserts a mano: al arrancar la API por primera vez, Flyway aplica `V1`–`V7` (esquema + seed `V4` con `admin@caretto.com / Admin123!`, 4 productos, menú de hoy publicado y franjas 12:00/14:00 de hoy y mañana).
+5. **No** crees tablas ni inserts a mano: al arrancar la API por primera vez, Flyway aplica `V1`–`V7` (esquema + seed `V4` con `admin@caretto.com / Admin123!`, 4 productos, menú publicado para la fecha en que se ejecutó la migración en `America/Mexico_City` y franjas 12:00/14:00 de ese día y el siguiente). `V4` **no** se re-ejecuta ni publica menú automáticamente cada día; para publicar el menú de hoy en la demo usa §5.4.
 6. Notas de Neon:
    - El cómputo puede auto-suspenderse por inactividad; la primera consulta tras el reposo tarda unos segundos. El pool de Hikari en prod ya está ajustado (`maximum-pool-size: 10`, `minimum-idle: 2`).
    - Flyway debe usar el endpoint **directo**: a través del pooler (PgBouncer) puede fallar/competir por locks en migraciones.
@@ -161,18 +174,72 @@ Reglas:
 | `EMAIL_LOG_CODE` | No | No aplica en prod (`app.email.log-code: false`) |
 | `JAVA_TOOL_OPTIONS` | Recomendada | `-XX:MaxRAMPercentage=75.0` para que la JVM aproveche los 512 MB del plan Free sin excederlos |
 
+> **Revisa el formato de `DB_URL` y `FLYWAY_URL` antes de desplegar:** ambas deben ser URLs JDBC (`jdbc:postgresql://...`) y terminar en `?sslmode=require`. No pegues la URI `postgresql://...` de Neon ni dejes `sslmode=` vacío.
+>
+> ```text
+> DB_URL=jdbc:postgresql://<host-pooler>.neon.tech:5432/<db>?sslmode=require
+> FLYWAY_URL=jdbc:postgresql://<host-directo>.neon.tech:5432/<db>?sslmode=require
+> ```
+>
+> Estos dos errores reales de deploy se corrigen solo en las variables de entorno de Render: `'url' must start with "jdbc"` (falta el prefijo `jdbc:`) e `Invalid sslmode value:` (`sslmode=` vacío o mal formado). Ver §8.
+
 ### 5.3 Verificar la API
 
 ```powershell
-curl.exe -s -i https://<tu-api>.onrender.com/api/v1/health
-curl.exe -s -i https://<tu-api>.onrender.com/api/v1/menu/today
+curl.exe -s -i https://caretto-atelier.onrender.com/api/v1/health
+curl.exe -s -i https://caretto-atelier.onrender.com/api/v1/menu/today
 ```
 
 - `health` → `200` con `{"status":"ok"}`.
 - `menu/today` → `200` con `menu_day_id`, `date` y `items` (4 productos del seed).
+- Si responde `404` con `MENU_NOT_FOUND` (“No hay menú publicado para hoy.”), no es un error de deploy: falta publicar el menú de hoy. Ver §5.4.
 - Si el servicio estaba dormido, la primera llamada puede tardar ~1 minuto o devolver 502/503 mientras despierta; repite el `curl` unos segundos después.
 
-### 5.4 Probar la imagen localmente (opcional)
+### 5.4 Publicar el menú de hoy (si `/menu/today` da 404)
+
+El seed `V4` publica el menú y las franjas solo para la fecha en que se aplicó la migración (calculada en `America/Mexico_City`) y las franjas del día siguiente. **No se re-ejecuta ni publica automáticamente cada día.** Si `V4` ya estaba aplicada de otro día (o el menú se despublicó), `GET /api/v1/menu/today` responde correctamente:
+
+```json
+{"timestamp":"...","status":404,"error":"Not Found","code":"MENU_NOT_FOUND","message":"No hay menú publicado para hoy.","path":"/api/v1/menu/today"}
+```
+
+Para publicar el menú de hoy:
+
+**Opción A — Panel admin:** abre `#panel`, inicia sesión con `admin@caretto.com / Admin123!`, ve a **Menú**, elige la fecha de hoy (CDMX), selecciona los 4 productos, activa **Publicado** y guarda (`PUT /api/v1/admin/menu/{fecha}`). Si el día no tenía menú, el panel muestra el catálogo conocido y lo crea.
+
+**Opción B — API con PowerShell** (asume que los `product_id` del seed son `1`–`4`; si no, revisa `SELECT id, name FROM products ORDER BY id;` en Neon y ajústalos). Cambia `$api` si tu URL de Render es distinta:
+
+```powershell
+$api = 'https://caretto-atelier.onrender.com/api/v1'
+$hoy = [DateTime]::UtcNow.AddHours(-6).ToString('yyyy-MM-dd')
+
+$login = Invoke-RestMethod -Method Post -Uri "$api/auth/admin/login" `
+  -ContentType 'application/json' `
+  -Body (@{ email = 'admin@caretto.com'; password = 'Admin123!' } | ConvertTo-Json)
+
+$menuBody = @{
+  is_published = $true
+  items = @(
+    @{ product_id = 1; stock_limit = 20; price_override = $null },
+    @{ product_id = 2; stock_limit = 20; price_override = $null },
+    @{ product_id = 3; stock_limit = 20; price_override = $null },
+    @{ product_id = 4; stock_limit = 20; price_override = $null }
+  )
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Put -Uri "$api/admin/menu/$hoy" `
+  -Headers @{ Authorization = "Bearer $($login.token)" } `
+  -ContentType 'application/json' `
+  -Body $menuBody | ConvertTo-Json -Depth 5
+
+curl.exe -s -i "$api/menu/today"
+```
+
+Debe responder `200` con `menu_day_id`, `date` y los 4 productos en `items`.
+
+> **Franjas de recolección:** el seed `V4` solo crea las franjas de la fecha en que se aplicó la migración y del día siguiente. Si `GET /api/v1/pickup-slots?date=<hoy>` sale vacío, crea/ajusta las franjas de hoy desde el panel admin (Franjas) o la API admin correspondiente. No edites `V4` para “actualizar” la fecha: romperías el checksum de Flyway.
+
+### 5.5 Probar la imagen localmente (opcional)
 
 Requisitos: Docker Desktop.
 
@@ -264,13 +331,14 @@ En el navegador (DevTools → Network): las peticiones salen a `https://<proyect
 
 ## 7. Checklist de deploy
 
-- [ ] Proyecto/branch de Neon listo; `DB_URL` (pooled) y `FLYWAY_URL` (directo) separados y con `sslmode=require`.
+- [ ] Proyecto/branch de Neon listo; `DB_URL` (pooled) y `FLYWAY_URL` (directo) con prefijo `jdbc:postgresql://` y terminación `?sslmode=require` (sin usuario/contraseña dentro de la URL).
 - [ ] `JWT_SECRET` nuevo, ≥ 32 caracteres, guardado solo en Render.
 - [ ] `EMAIL_PROVIDER=resend` con `EMAIL_API_KEY` y `EMAIL_FROM` verificados (o `mock` solo para demo sin correo real).
 - [ ] Render Web Service creado desde `backend/app` con Docker, instancia Free y health check `/api/v1/health`.
 - [ ] Variable `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` configurada en Render (recomendada para 512 MB).
 - [ ] Logs de Render muestran Flyway aplicando/aplicado `V1`–`V7` sin errores y `Started AppApplication`.
 - [ ] `GET https://<tu-api>.onrender.com/api/v1/health` → `200 {"status":"ok"}`.
+- [ ] Menú de hoy publicado y `GET https://<tu-api>.onrender.com/api/v1/menu/today` → `200` con 4 productos (si `V4` se aplicó otro día, publicar según §5.4); franjas de hoy disponibles.
 - [ ] Cloudflare Pages conectado al repo: build command vacío, output `front`, root raíz del repo.
 - [ ] `API_ORIGIN` configurado en Production y Preview apuntando a `https://<tu-api>.onrender.com`.
 - [ ] `functions/api/[[path]].js` desplegado; `https://<proyecto>.pages.dev/api/v1/health` → `200`.
@@ -286,7 +354,11 @@ En el navegador (DevTools → Network): las peticiones salen a `https://<proyect
 | Síntoma | Causa probable | Solución |
 |---|---|---|
 | La API no arranca y falla al resolver `${JWT_SECRET}` | Falta `JWT_SECRET` o mide menos de 32 caracteres | Define un secreto largo y único en Render |
+| Deploy falla con `Failed to instantiate [org.flywaydb.core.Flyway]` y `Caused by: java.lang.IllegalArgumentException: 'url' must start with "jdbc"` | `FLYWAY_URL` (o `DB_URL`) está en formato URI de Neon (`postgresql://...`) en vez de JDBC | Usa `jdbc:postgresql://...` y quita `usuario:contraseña@` de la URL; credenciales en `DB_USERNAME`/`DB_PASSWORD`. Ver §3 y §5.2 |
+| Deploy falla con `SQL State : 08001` y `Message : Invalid sslmode value:` | La URL tiene `sslmode=` vacío o mal formado (p. ej. `?sslmode=`, un `&sslmode=` extra, comillas o espacios) | Revisa `FLYWAY_URL` y `DB_URL`: deben terminar exactamente en `?sslmode=require` (o `?sslmode=require&channel_binding=require`) |
 | Falla Flyway con `${FLYWAY_URL}` | Falta la variable en prod o apunta al pooler | Agrégala con el endpoint **directo** de Neon |
+| `GET /api/v1/menu/today` responde `404 MENU_NOT_FOUND` (“No hay menú publicado para hoy.”) | No existe un `menu_day` publicado para la fecha de hoy en CDMX; el seed `V4` solo publica la fecha en que se aplicó | No es error de deploy: publica el menú de hoy desde el panel admin o la API. Ver §5.4. No edites `V4` |
+| Aparecen warnings `spring.jpa.open-in-view is enabled by default` y/o `UserDetailsServiceAutoConfiguration` con `Using generated security password` | Avisos benignos de Spring Boot: `open-in-view` viene activo por defecto y Spring Security autoconfigura un usuario en memoria que Caretto no usa (la seguridad es JWT propio) | No impiden el deploy. Opcional: `spring.jpa.open-in-view=false` y excluir `UserDetailsServiceAutoConfiguration` en `AppApplication` |
 | Flyway: `checksum mismatch` | Se editó una migración ya aplicada | No edites `V1`–`V7`; crea una migración nueva (`V8`) y corrige el historial solo con apoyo del equipo |
 | `password authentication failed` | `DB_PASSWORD`/usuario mal copiados | Revisa las variables en Render y que la contraseña de Neon esté vigente |
 | La API se reinicia por memoria en Render | JVM usando más de 512 MB | Define `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` y revisa logs |
