@@ -315,9 +315,9 @@ Ventajas:
 ### 6.4 Verificar el front desplegado
 
 ```powershell
-curl.exe -s -i https://<proyecto>.pages.dev/
-curl.exe -s -i https://<proyecto>.pages.dev/api/v1/health
-curl.exe -s https://<proyecto>.pages.dev/api/v1/menu/today
+curl.exe -s -i https://caretto-web.pages.dev
+curl.exe -s -i https://caretto-web.pages.dev/api/v1/health
+curl.exe -s https://caretto-web.pages.dev/api/v1/menu/today
 ```
 
 Esperado:
@@ -332,20 +332,20 @@ En el navegador (DevTools → Network): las peticiones salen a `https://<proyect
 
 ## 7. Checklist de deploy
 
-- [ ] Proyecto/branch de Neon listo; `DB_URL` (pooled) y `FLYWAY_URL` (directo) con prefijo `jdbc:postgresql://` y terminación `?sslmode=require` (sin usuario/contraseña dentro de la URL).
-- [ ] `JWT_SECRET` nuevo, ≥ 32 caracteres, guardado solo en Render.
-- [ ] `EMAIL_PROVIDER=resend` con `EMAIL_API_KEY` y `EMAIL_FROM` verificados (o `mock` solo para demo sin correo real).
-- [ ] Render Web Service creado desde `backend/app` con Docker, instancia Free y health check `/api/v1/health`.
-- [ ] Variable `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` configurada en Render (recomendada para 512 MB).
-- [ ] Logs de Render muestran Flyway aplicando/aplicado `V1`–`V7` sin errores y `Started AppApplication`.
-- [ ] `GET https://<tu-api>.onrender.com/api/v1/health` → `200 {"status":"ok"}`.
-- [ ] Menú de hoy publicado y `GET https://<tu-api>.onrender.com/api/v1/menu/today` → `200` con 4 productos (si `V4` se aplicó otro día, publicar según §5.4); franjas de hoy disponibles.
-- [ ] Cloudflare Pages conectado al repo: build command vacío, output `front`, root raíz del repo.
-- [ ] `API_ORIGIN` configurado en Production y Preview apuntando a `https://<tu-api>.onrender.com`.
-- [ ] `functions/api/[[path]].js` desplegado; `https://<proyecto>.pages.dev/api/v1/health` → `200`.
+- [ ✓ ] Proyecto/branch de Neon listo; `DB_URL` (pooled) y `FLYWAY_URL` (directo) con prefijo `jdbc:postgresql://` y terminación `?sslmode=require` (sin usuario/contraseña dentro de la URL).
+- [ ✓ ] `JWT_SECRET` nuevo, ≥ 32 caracteres, guardado solo en Render.
+- [ ✓ ] `EMAIL_PROVIDER=resend` con `EMAIL_API_KEY` y `EMAIL_FROM` verificados (o `mock` solo para demo sin correo real).
+- [ ✓ ] Render Web Service creado desde `backend/app` con Docker, instancia Free y health check `/api/v1/health`.
+- [ ✓ ] Variable `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` configurada en Render (recomendada para 512 MB).
+- [ ✓ ] Logs de Render muestran Flyway aplicando/aplicado `V1`–`V7` sin errores y `Started AppApplication`.
+- [ ✓ ] `GET https://<tu-api>.onrender.com/api/v1/health` → `200 {"status":"ok"}`.
+- [ ✓ ] Menú de hoy publicado y `GET https://<tu-api>.onrender.com/api/v1/menu/today` → `200` con 4 productos (si `V4` se aplicó otro día, publicar según §5.4); franjas de hoy disponibles.
+- [ ✓ ] Cloudflare Pages conectado al repo: build command vacío, output `front`, root raíz del repo.
+- [ ✓ ] `API_ORIGIN` configurado en Production y Preview apuntando a `https://<tu-api>.onrender.com`.
+- [ ✓ ] `functions/api/[[path]].js` desplegado; `https://<proyecto>.pages.dev/api/v1/health` → `200`.
 - [ ] Formspree con ID real en `front/index.html` y redeploy.
 - [ ] Cold start: dejar dormir Render >15 min, abrir el front, ver el banner “Despertando servidor…”, esperar hasta ~1–2 min sin pulsar nada; menú/franjas cargan solos (si pasados ~2 min sigue en error, pulsar **Reintentar**).
-- [ ] Recorrido manual completo según `docs/GUIA_PRUEBAS_MANUALES.md` (modo B/deploy).
+- [ ] Recorrido manual completo en deploy según `docs/GUIA_PRUEBAS_MANUALES.md` (pendiente pasada de QA/Ale).
 - [ ] Se cambió la contraseña demo del admin (`admin@caretto.com / Admin123!`) si el entorno queda público.
 
 ---

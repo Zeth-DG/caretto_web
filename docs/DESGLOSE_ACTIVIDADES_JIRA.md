@@ -3,32 +3,31 @@
 **Proyecto:** Caretto MVP demo  
 **Periodo:** 4–10 dic 2026 (7 días)  
 **Objetivo demo:** menú público + pedido normal pickup + panel admin (menú/horarios/pedidos)  
-**Stack:** Front HTML/CSS/JS/Bootstrap · Back Java 21 + Spring Boot 3 + Gradle + Spring Security · BD PostgreSQL (Neon)
+**Stack:** Front HTML/CSS/JS/Bootstrap · Back Java 21 + Spring Boot 4.2 + Gradle + Spring Security · BD PostgreSQL (Neon) + Flyway · Deploy Cloudflare Pages + Render Free
 
-## 0. Estado real (10 dic 2026) — verificado en el repo
+## 0. Estado actual (28 dic 2026) — demo desplegada y verificada
 
-> Esta sección describe **lo que hay hoy**, no lo que estaba planificado.
-> El plan diario de abajo (§4) se mantiene como histórico; esta tabla manda
-> para decidir qué se puede cerrar.
+> Esta sección describe **lo que hay hoy**. El plan diario (§4) y las actualizaciones por bloque se conservan como histórico.
 
-**Rama:** `moscas` (`6c2f2f5`) · **Suite:** 43 tests verdes · **E2E manual:** 100% ejecutado
+**Rama integrada:** `develop` (PR #2 y #3 mergeados desde `moscas`; último commit de código `654fe9f`) · **Suite:** 133 tests verdes en 18 clases · **Deploy:** front `https://caretto-web.pages.dev` (Cloudflare Pages + Pages Function) → API `https://caretto-atelier.onrender.com` (Render Free + Neon + Flyway `V1`–`V7`)
 
 | Épica | Estado | Qué hay hoy | Qué falta / bloqueo | Owner |
 |---|---|---|---|---|
-| **E1** Setup y arquitectura | ✅ **Cerrable** | 4 controllers (`health`, `menu`, `pickup-slots`, `orders`), Flyway V1–V4, `openapi.yaml` + `api-design.md`, perfiles `dev/prod` | — | Zeth |
-| **E2** Autenticación y seguridad | ❌ **Bloqueada** | `SecurityConfig`, entidad `AuthOtpCode` + repositorio | `AuthController`, OTP service (hash/TTL/intentos/uso único), `GET /auth/me`, `POST /auth/logout`, login admin, `EmailService` | **Vanya** |
-| **E3** Menú y horarios | ✅ **Cerrable** | `GET /menu/today` (404 `MENU_NOT_FOUND`), `GET /pickup-slots?date=` (400/422 `INVALID_DATE`), seed V4, `is_blocked` omitido | Publicación/bloqueo **admin** (va en E5) | Zeth |
-| **E4** Pedido normal pickup | ✅ **Cerrable** | `POST /orders` transaccional, total server-side, matriz 10/10 de errores (400/404/409/422) | Auth de cliente (va en E2 → sale el `permitAll` temporal) | Zeth |
-| **E5** Panel admin | ❌ **Bloqueada** | — | **No existen controladores `admin/**`**: listar/cambiar estado de pedidos, editar/publicar menú, bloquear franjas | **Vanya** |
-| **E6** Front integración y UX | ⚠️ **Parcial** | `loadMenu()`/`loadSlots()` con estados EMPTY/ERROR/SUCCESS, cold start + retry, responsive (3 tarjetas → 1 col), logo header, footer, favicon, clic del logo | **Formspree** (`front/index.html:379` → `TU_ID_AQUI`), checkout OTP y login admin (dependen de E2) | Lau / Zeth |
-| **E7** Pruebas y calidad | ⚠️ **Parcial** | **43 tests verdes** en 8 clases; **E2E manual §2.1–§2.6 + §3 ejecutado al 100%** (matriz 10/10, `POST /orders` sin 401, `/admin/orders` 401 JSON, front en modo proxy) | `H2` no está en `build.gradle` (E7-05); tests de auth/admin no existen porque los endpoints no existen | Zeth / Ale |
-| **E8** Deploy y cierre | ⚠️ **Parcial** | Guías completas (`GUIA_CORRER_BACKEND.md`, `GUIA_E2E_NEON.md`), README con licencias de fuentes | Deploy a plataforma free con env vars; **ID de Formspree** | Zeth |
+| **E1** Setup y arquitectura | Completa | Backend Spring Boot 4.2 con controllers de health, menu, pickup-slots, orders, auth y admin; Flyway `V1`–`V7`; contrato `openapi.yaml` + `api-design.md`; perfiles `dev/prod` y Dockerfile | - | Zeth |
+| **E2** Autenticación y seguridad | Completa | Login admin con BCrypt + rate limit; OTP cliente (hash, TTL, intentos, uso único, cooldown); `GET /auth/me`, `POST /auth/logout`; JWT HS256; `ROLE_ADMIN` en `/admin/**`; `EmailService` mock/Resend | Verificación de dominio Resend para correos externos (pendiente, no bloquea la demo) | Vanya |
+| **E3** Menú y horarios | Completa | `GET /menu/today`, `GET /pickup-slots?date=`, gestión admin de menú y franjas, seed `V4`, bloqueos y capacidades | - | Zeth |
+| **E4** Pedido normal pickup | Completa | `POST /orders` transaccional con JWT de cliente, total server-side, stock/cupo, errores 400/401/404/409/422 | - | Zeth |
+| **E5** Panel admin | Completa | Listado y transiciones de pedidos, cancelación con liberación de cupo, edición/publicación de menú, capacidad/bloqueo de franjas | - | Vanya |
+| **E6** Front integración y UX | Parcial | Menú, carrito, checkout con OTP, panel admin real, sesiones separadas, responsive/accesibilidad, cold start con 11 intentos y ~2 min de espera automática | ID real de **Formspree** (`front/index.html` conserva `TU_ID_AQUI`) | Lau / Zeth |
+| **E7** Pruebas y calidad | Parcial | 133 tests JUnit/Mockito/MockMvc/H2; guía de pruebas manuales actualizada al deploy; smoke test de health/menu verificado | Ejecutar y evidenciar QA manual en deploy (recomendado: Ale); FM-02/FM-04/FM-05 en espera | Zeth / Ale |
+| **E8** Deploy y cierre | Parcial | Render + Neon + Cloudflare Pages + Pages Function desplegados y verificados; menú de hoy publicado; cold start validado; guía de deploy con errores reales y checklist | Formspree; verificación de dominio Resend; QA manual final; cambiar contraseña demo del admin si la URL queda pública | Zeth |
 
-### Bloqueos externos (no se pueden cerrar desde esta rama)
+### Pendientes externos / bloqueos actuales
 
-1. **OTP + login admin + `/auth/me` + `logout`** → Vanya (E2). Mientras no exista, `POST /orders` queda en `permitAll` **temporal** con `customer_email` en el body.
-2. **Endpoints `admin/**`** → Vanya (E5).
-3. **ID de Formspree** → lo aporta el usuario (único pendiente del front que no depende de código).
+1. **Formspree:** falta el ID real en `front/index.html` (`TU_ID_AQUI`). FM-02, FM-04 y FM-05 quedan en espera.
+2. **Resend sin dominio verificado:** con `EMAIL_FROM=onboarding@resend.dev` solo se entrega al correo de la cuenta Resend; otros destinatarios pueden responder 403 → 500. Validar OTP con el correo autorizado o verificar dominio.
+3. **QA manual en deploy:** `docs/GUIA_PRUEBAS_MANUALES.md` ya está orientada a `https://caretto-web.pages.dev` + Render/Neon; falta ejecutar la pasada y registrar evidencia (se recomienda asignarla a Ale).
+4. **Seguridad demo:** cambiar `admin@caretto.com / Admin123!` si la URL queda pública.
 
 ### Actualización 22 dic 2026 — Bloque 1 (E7-05 + E2) implementado
 
@@ -82,12 +81,24 @@
 - Notas de cold start con Render (~1 min): comportamiento del front (banner + 4 intentos con backoff 2/4/8 s + botón Reintentar), variable recomendada `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0` para 512 MB, checklist y problemas comunes actualizados.
 - `README.md` actualizado para reflejar el stack y la Function.
 
-### Lo que SÍ se puede avanzar hoy
+### Actualización 28 dic 2026 — Deploy real, Neon, Cloudflare Pages, cold start y PR a develop
 
-- Cerrar los tickets de **E1, E3, E4** (flujo público completo, verificado contra Neon).
-- Avanzar **E7**: añadir `H2` a `build.gradle` y tests de los flujos que ya existen.
-- Avanzar **E8**: documentar/dar el deploy con env vars.
-- Cerrar el pendiente de **Formspree** en cuanto haya ID.
+- **Backend desplegado en Render Free:** `https://caretto-atelier.onrender.com` con Docker (`backend/app/Dockerfile`), `SPRING_PROFILES_ACTIVE=prod`, `DB_URL` pooled, `FLYWAY_URL` directo y `JWT_SECRET` solo en Render. `GET /api/v1/health` → `200 {"status":"ok"}`; `GET /api/v1/menu/today` → `200` con el menú de hoy publicado.
+- **Neon + Flyway:** corregida la conversión de URI de Neon a JDBC (`jdbc:postgresql://...?sslmode=require`, sin usuario/contraseña dentro de la URL); resueltos los errores reales `'url' must start with "jdbc"` e `Invalid sslmode value:`. Flyway aplicó `V1`–`V7`. El seed `V4` solo publica la fecha de migración; se publicó el menú del día y se documentó el procedimiento en `docs/GUIA_DEPLOY.md` §5.4.
+- **Warnings de arranque eliminados:** `spring.jpa.open-in-view=false` y exclusión de `UserDetailsServiceAutoConfiguration` en `AppApplication` (commit `5c934eb`). 133 tests verdes.
+- **Cloudflare Pages:** proyecto **Pages** (no Worker) en `https://caretto-web.pages.dev`, conectado a Git con output `front` y root raíz del repo. `functions/api/[[path]].js` actúa como proxy `/api/*` → `API_ORIGIN=https://caretto-atelier.onrender.com` configurado en Production y Preview. Verificado `200` en el front y en `/api/v1/health` vía `pages.dev`. Documentado el error `Variables cannot be added to a Worker that only has static assets.` y el enlace directo a Pages en `docs/GUIA_DEPLOY.md` §6.1/§8.
+- **Cold start corregido y validado:** Render Free tarda ~60–90 s en despertar; el front pasó de 4 intentos (~14–46 s) a **11 intentos** con timeout de 10 s y backoff 2/4/8/10/15 s (~2 min), manteniendo banner y botón **Reintentar** (commit `654fe9f`). Probado en deploy: el menú carga solo sin `curl` previo. `README.md`, `docs/GUIA_DEPLOY.md` y `docs/GUIA_PRUEBAS_MANUALES.md` actualizados.
+- **Guía de deploy:** documentados errores reales de Render/Neon/Flyway/Cloudflare, publicación del menú diario, URLs reales de verificación y checklist actualizado.
+- **Pruebas manuales:** `docs/GUIA_PRUEBAS_MANUALES.md` reorientada al entorno desplegado (`https://caretto-web.pages.dev` + Render/Neon) en lugar del mock; el mock y el backend local quedan como anexo opcional de desarrollo.
+- **PRs:** #2 (`069068f`, guía/deploy y warnings) y #3 (`654fe9f`, cold start) mergeados de `moscas` a `develop`; Cloudflare despliega desde `develop`.
+- **Pendientes externos:** ID real de Formspree; Resend sin dominio verificado (solo correo de la cuenta Resend); QA manual en deploy pendiente (asignar a Ale); cambiar contraseña demo del admin si aplica.
+
+### Próximos pasos (28 dic 2026)
+
+- **QA manual en deploy (prioridad):** asignar a Ale la ejecución de `docs/GUIA_PRUEBAS_MANUALES.md` contra `https://caretto-web.pages.dev`; priorizar cold start, menú/franjas, flujo OTP + pedido, panel admin y revisión móvil. Dejar FM-02/FM-04/FM-05 y OTP a correos externos para cuando se desbloqueen Formspree/Resend.
+- **Formspree:** conseguir el ID real, sustituir `TU_ID_AQUI` en `front/index.html` y redeploy.
+- **Resend:** verificar dominio propio o mantener la demo limitada al correo de la cuenta Resend.
+- **Cierre de demo:** cambiar `admin@caretto.com / Admin123!` si la URL será pública y registrar evidencia de QA.
 
 ---
 
@@ -283,9 +294,9 @@
 ## 8. Checklist de cierre para Jira
 
 - [ ] P0 completo o recorte 4A-1 aplicado.
-- [ ] Tests mínimos críticos en verde.
-- [ ] Guion E2E manual ejecutado.
-- [ ] Credenciales demo/admin listas.
-- [ ] URL deploy o pasos locales documentados.
+- [x] Tests mínimos críticos en verde (133 tests en 18 clases, H2).
+- [ ] Guion E2E manual ejecutado en deploy (guía actualizada; pendiente pasada de QA/Ale).
+- [x] Credenciales demo/admin listas (`admin@caretto.com / Admin123!`; cambiar si la URL queda pública).
+- [x] URL deploy documentada (`https://caretto-web.pages.dev` + `https://caretto-atelier.onrender.com`).
 - [ ] Bugs críticos cerrados.
 
