@@ -60,7 +60,7 @@ cd backend\app
 - **Checkout:** OTP obligatorio por correo antes de confirmar (`request-code` / `verify-code`); `POST /orders` exige JWT de cliente; errores traducidos por `code` (`SLOT_FULL`, `INSUFFICIENT_STOCK`, `INVALID_OTP`…).
 - **Panel admin:** login real con JWT `ADMIN`; pedidos del día con transiciones permitidas (`PENDING → PREPARING → READY → PAID → DELIVERED`, con cancelación que libera cupo), editor de menú por fecha (stock, precio del día, publicado/borrador) y gestión de franjas (capacidad, bloqueo, desbloquear todas).
 - **Sesiones separadas:** el token de admin (`localStorage.token`) y el de cliente (`caretto.customer.token`) conviven sin pisarse; un 401 limpia solo la sesión correspondiente.
-- **Cold start (E6-05):** al iniciar se consulta `GET /api/v1/health` con reintentos/backoff (2 s, 4 s, 8 s) y banner “Despertando servidor, puede tardar unos segundos…”, con botón **Reintentar** si se agotan los intentos.
+- **Cold start (E6-05):** al iniciar se consulta `GET /api/v1/health` con reintentos/backoff creciente (2 s, 4 s, 8 s, 10 s, 15 s…; hasta ~2 min) y banner "Despertando servidor, puede tardar unos segundos.", con botón **Reintentar** si se agotan los intentos.
 - **Cotización (Formspree):** modal del pie; si `front/index.html` aún tiene `TU_ID_AQUI`, muestra un aviso y no envía nada. Sustituye `TU_ID_AQUI` por el ID real de Formspree para activarlo.
 
 ## Formspree
